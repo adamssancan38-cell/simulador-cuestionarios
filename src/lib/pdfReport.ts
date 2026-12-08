@@ -1,6 +1,7 @@
 "use client";
 
 import { APP_NAME, formatDuration, modeLabel } from "./quiz";
+import { isMatching } from "./questions";
 import { LETTERS } from "./text";
 import type { QuizResult } from "./types";
 
@@ -83,24 +84,40 @@ export async function downloadResultPdf(result: QuizResult): Promise<void> {
   doc.setTextColor(20);
   result.results.forEach((r, i) => {
     const q = r.question;
-    const correctText = q.correctIndex !== null ? q.options[q.correctIndex] : "-";
-    const correctLetter = q.correctIndex !== null ? LETTERS[q.correctIndex] : "?";
+    const matching = isMatching(q);
     const first = r.attempts[0];
-    const userText =
-      first === undefined
-        ? "Sin responder"
-        : `${LETTERS[first]}) ${q.options[first]}`;
-    const wrongAttempts = r.attempts.filter((a) => a !== q.correctIndex).length;
+    let userLines: string[];
+    let corrLines: string[];
+    let wrongAttempts: number;
+    if (matching) {
+      const rows = q.prompts ?? [];
+      const mine = r.firstAnswers;
+      userLines = ["Tu respuesta:"].concat(
+        rows.flatMap((p, k) => {
+          const v = mine?.[k];
+          return doc.splitTextToSize(safe(`  ${p}: ${v === undefined || v === null ? "Sin responder" : q.options[v]}`), textW) as string[];
+        })
+      );
+      corrLines = ["Correcta:"].concat(
+        rows.flatMap((p, k) => {
+          const m = q.matches?.[k];
+          return doc.splitTextToSize(safe(`  ${p}: ${m === null || m === undefined ? "-" : q.options[m]}`), textW) as string[];
+        })
+      );
+      wrongAttempts = r.attempts.filter((a) => a === 0).length;
+    } else {
+      const correctText = q.correctIndex !== null ? q.options[q.correctIndex] : "-";
+      const correctLetter = q.correctIndex !== null ? LETTERS[q.correctIndex] : "?";
+      const userText = first === undefined ? "Sin responder" : `${LETTERS[first]}) ${q.options[first]}`;
+      userLines = doc.splitTextToSize(safe(`Tu respuesta: ${userText}`), textW) as string[];
+      corrLines = doc.splitTextToSize(safe(`Correcta: ${correctLetter}) ${correctText}`), textW) as string[];
+      wrongAttempts = r.attempts.filter((a) => a !== q.correctIndex).length;
+    }
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10);
     const title = doc.splitTextToSize(safe(`${i + 1}. ${q.text}`), textW) as string[];
     doc.setFont("helvetica", "normal");
-    const userLines = doc.splitTextToSize(safe(`Tu respuesta: ${userText}`), textW) as string[];
-    const corrLines = doc.splitTextToSize(
-      safe(`Correcta: ${correctLetter}) ${correctText}`),
-      textW
-    ) as string[];
     const extra = r.attempts.length > 1 || (result.mode === "practice" && wrongAttempts > 0);
     const lineH = 4.6;
     const needed = (title.length + userLines.length + corrLines.length + (extra ? 1 : 0)) * lineH + 6;

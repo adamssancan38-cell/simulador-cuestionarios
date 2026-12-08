@@ -5,6 +5,7 @@ import { IconCheck, IconDownload, IconRefresh, IconX } from "./Icons";
 import { btnPrimary, btnSecondary, card } from "./ui";
 import { downloadResultPdf } from "@/lib/pdfReport";
 import { formatDuration, modeLabel } from "@/lib/quiz";
+import { isMatching } from "@/lib/questions";
 import { LETTERS } from "@/lib/text";
 import type { QuizResult } from "@/lib/types";
 
@@ -91,7 +92,8 @@ export default function ResultScreen({ result, onRetryFailed, onNewQuiz, onRevie
           {result.results.map((r, i) => {
             const first = r.attempts[0];
             const q = r.question;
-            const wrongCount = r.attempts.filter((a) => a !== q.correctIndex).length;
+            const matching = isMatching(q);
+            const wrongCount = matching ? r.attempts.filter((a) => a === 0).length : r.attempts.filter((a) => a !== q.correctIndex).length;
             return (
               <li
                 key={q.id}
@@ -107,12 +109,39 @@ export default function ResultScreen({ result, onRetryFailed, onNewQuiz, onRevie
                     {i + 1}. {q.text}
                   </span>
                 </p>
-                <p className={`mt-2 text-sm ${first === undefined ? "text-slate-500" : r.firstTry ? "text-emerald-800" : "text-rose-800"}`}>
-                  Tu respuesta: {first === undefined ? "Sin responder" : `${LETTERS[first]}) ${q.options[first]}`}
-                </p>
-                <p className="text-sm text-emerald-800">
-                  Correcta: {LETTERS[q.correctIndex as number]}) {q.options[q.correctIndex as number]}
-                </p>
+                {matching ? (
+                  <ul className="mt-2 space-y-1.5 text-sm">
+                    {(q.prompts ?? []).map((prompt, k) => {
+                      const mine = r.firstAnswers?.[k];
+                      const right = q.matches?.[k];
+                      const ok = mine !== undefined && mine !== null && mine === right;
+                      return (
+                        <li key={k}>
+                          <span className="font-medium text-slate-800">{prompt}</span>
+                          <br />
+                          <span className={mine === undefined || mine === null ? "text-slate-500" : ok ? "text-emerald-800" : "text-rose-800"}>
+                            Tu respuesta: {mine === undefined || mine === null ? "Sin responder" : q.options[mine]}
+                          </span>
+                          {!ok && right !== null && right !== undefined && (
+                            <>
+                              <br />
+                              <span className="text-emerald-800">Correcta: {q.options[right]}</span>
+                            </>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <>
+                    <p className={`mt-2 text-sm ${first === undefined ? "text-slate-500" : r.firstTry ? "text-emerald-800" : "text-rose-800"}`}>
+                      Tu respuesta: {first === undefined ? "Sin responder" : `${LETTERS[first]}) ${q.options[first]}`}
+                    </p>
+                    <p className="text-sm text-emerald-800">
+                      Correcta: {LETTERS[q.correctIndex as number]}) {q.options[q.correctIndex as number]}
+                    </p>
+                  </>
+                )}
                 {result.mode === "practice" && wrongCount > 0 && (
                   <p className="text-xs text-slate-500">Intentos fallidos: {wrongCount}</p>
                 )}

@@ -9,6 +9,7 @@ import UploadScreen from "./UploadScreen";
 import { IconLogo } from "./Icons";
 import { btnSecondary } from "./ui";
 import { APP_NAME, buildQuiz } from "@/lib/quiz";
+import { needsReview } from "@/lib/questions";
 import { storage } from "@/lib/storage";
 import type { Question, QuizConfig, QuizMode, QuizResult, SimulatorData } from "@/lib/types";
 
@@ -47,7 +48,7 @@ export default function App() {
       return {
         ...prev,
         questions,
-        summary: { ...prev.summary, unique: questions.length, toReview: questions.filter((q) => q.review || q.correctIndex === null).length },
+        summary: { ...prev.summary, unique: questions.length, toReview: questions.filter(needsReview).length },
       };
     });
   };

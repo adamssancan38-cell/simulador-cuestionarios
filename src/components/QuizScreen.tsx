@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { IconArrowLeft, IconArrowRight, IconCheck, IconX } from "./Icons";
-import { btnPrimary, btnSecondary, btnSuccess } from "./ui";
+import { btnPrimary, btnSecondary, btnSuccess, input } from "./ui";
 import { computeResult } from "@/lib/quiz";
+import { isMatching } from "@/lib/questions";
 import { LETTERS } from "@/lib/text";
 import type { Question, QuizMode, QuizResult } from "@/lib/types";
 
@@ -25,6 +26,11 @@ interface OptStyle {
 export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Props) {
   const [index, setIndex] = useState(0);
   const [attempts, setAttempts] = useState<number[][]>(() => list.map(() => []));
+  // Emparejar: selección actual por fila y registro de cada comprobación realizada.
+  const [picks, setPicks] = useState<(number | null)[][]>(() =>
+    list.map((q) => (isMatching(q) ? (q.prompts ?? []).map(() => null) : []))
+  );
+  const [matchChecks, setMatchChecks] = useState<(number | null)[][][]>(() => list.map(() => []));
   const startRef = useRef<number>(0);
   useEffect(() => {
     startRef.current = Date.now();
@@ -38,22 +44,57 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
   const myAttempts = attempts[index];
   const isLast = index === total - 1;
 
-  const isFirstTry = (i: number) => attempts[i][0] !== undefined && attempts[i][0] === list[i].correctIndex;
-  const solved = (i: number) => attempts[i].includes(list[i].correctIndex as number);
-  const resolved = (i: number) => (mode === "exam" ? attempts[i].length > 0 : solved(i));
+  const matchRight = (question: Question, snap: (number | null)[]) =>
+    (question.matches ?? []).every((m, r) => m !== null && snap[r] === m);
+  const tries = (i: number) => (isMatching(list[i]) ? matchChecks[i].length : attempts[i].length);
+  const isFirstTry = (i: number) =>
+    isMatching(list[i])
+      ? matchChecks[i].length > 0 && matchRight(list[i], matchChecks[i][0])
+      : attempts[i][0] !== undefined && attempts[i][0] === list[i].correctIndex;
+  const solved = (i: number) =>
+    isMatching(list[i])
+      ? matchChecks[i].some((snap) => matchRight(list[i], snap))
+      : attempts[i].includes(list[i].correctIndex as number);
+  const resolved = (i: number) => (mode === "exam" ? tries(i) > 0 : solved(i));
 
   const hits = list.filter((_, i) => isFirstTry(i)).length;
-  const errors = list.filter((_, i) => attempts[i].length > 0 && !isFirstTry(i)).length;
+  const errors = list.filter((_, i) => tries(i) > 0 && !isFirstTry(i)).length;
   const answered = hits + errors;
   const pct = answered ? Math.round((hits / answered) * 100) : 0;
   const resolvedCount = list.filter((_, i) => resolved(i)).length;
   const progress = (resolvedCount / total) * 100;
   const currentResolved = resolved(index);
 
+  const matching = isMatching(q);
+  const locked = currentResolved || (mode === "exam" && tries(index) > 0);
+  const myChecks = matchChecks[index];
+  const lastCheck = myChecks.length > 0 ? myChecks[myChecks.length - 1] : null;
+  const myPicks = picks[index];
+
   const pick = (opt: number) => {
-    if (currentResolved) return;
-    if (mode === "exam" && myAttempts.length > 0) return;
+    if (locked) return;
     setAttempts((prev) => prev.map((a, i) => (i === index ? [...a, opt] : a)));
+  };
+
+  const selectMatch = (row: number, value: number | null) => {
+    if (locked) return;
+    setPicks((prev) => prev.map((a, i) => (i === index ? a.map((v, r) => (r === row ? value : v)) : a)));
+  };
+
+  const checkMatch = () => {
+    if (locked || myPicks.some((v) => v === null)) return;
+    const snap = [...myPicks];
+    setMatchChecks((prev) => prev.map((a, i) => (i === index ? [...a, snap] : a)));
+  };
+
+  /** Estado visual de una fila de emparejar tras comprobar. */
+  const rowState = (r: number): "idle" | "ok" | "bad" => {
+    if (!lastCheck) return "idle";
+    const right = lastCheck[r] === q.matches?.[r];
+    if (mode === "exam") return right ? "ok" : "bad";
+    if (right && myPicks[r] === lastCheck[r]) return "ok";
+    if (myPicks[r] === lastCheck[r]) return "bad";
+    return "idle";
   };
 
   const finish = (force = false) => {
@@ -64,9 +105,12 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
     }
     const results = list.map((question, i) => ({
       question,
-      attempts: attempts[i],
+      attempts: isMatching(question)
+        ? matchChecks[i].map((snap) => (matchRight(question, snap) ? 1 : 0))
+        : attempts[i],
       solved: solved(i),
       firstTry: isFirstTry(i),
+      firstAnswers: isMatching(question) ? matchChecks[i][0] : undefined,
     }));
     onFinish(computeResult(mode, results, (Date.now() - startRef.current) / 1000));
   };
@@ -92,7 +136,10 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
     return { cls: muted, badgeCls: "bg-slate-100 text-slate-400", badge: "letter" };
   };
 
-  const failedHere = myAttempts.filter((a) => a !== q.correctIndex).length;
+  const failedHere = matching
+    ? myChecks.filter((snap) => !matchRight(q, snap)).length
+    : myAttempts.filter((a) => a !== q.correctIndex).length;
+  const hasTried = tries(index) > 0;
   const stat = (label: string, value: string | number, tone: string, testId: string) => (
     <div className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center">
       <div className="text-[11px] font-medium text-slate-500">{label}</div>
@@ -129,10 +176,56 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
         </div>
         <h2 className="text-lg font-semibold leading-snug text-slate-900 sm:text-xl">{q.text}</h2>
 
+        {matching && (
+          <div className="space-y-3" role="group" aria-label="Filas para emparejar">
+            {(q.prompts ?? []).map((prompt, r) => {
+              const st = rowState(r);
+              const rowCls = st === "ok" ? okCls : st === "bad" ? badCls : neutral;
+              return (
+                <div key={r} className={`space-y-2 rounded-lg border p-3 ${rowCls}`}>
+                  <div className="flex items-start gap-2">
+                    <p className="min-w-0 flex-1 break-words text-[15px] font-semibold">{prompt}</p>
+                    {st === "ok" && <IconCheck className="mt-0.5 size-5 shrink-0 text-emerald-700" />}
+                    {st === "bad" && <IconX className="mt-0.5 size-5 shrink-0 text-rose-700" />}
+                  </div>
+                  <select
+                    value={myPicks[r] === null ? "" : String(myPicks[r])}
+                    onChange={(e) => selectMatch(r, e.target.value === "" ? null : Number(e.target.value))}
+                    disabled={locked}
+                    aria-label={`Respuesta para: ${prompt}`}
+                    className={`${input} min-h-12 min-w-0 disabled:opacity-80`}
+                  >
+                    <option value="">Elegir…</option>
+                    {q.options.map((o, i) => (
+                      <option key={i} value={i}>
+                        {o}
+                      </option>
+                    ))}
+                  </select>
+                  {mode === "exam" && st === "bad" && q.matches?.[r] !== null && q.matches?.[r] !== undefined && (
+                    <p className="text-sm font-medium text-emerald-800">Correcta: {q.options[q.matches[r] as number]}</p>
+                  )}
+                </div>
+              );
+            })}
+            {!locked && (
+              <button
+                type="button"
+                onClick={checkMatch}
+                disabled={myPicks.some((v) => v === null)}
+                className={`${btnPrimary} w-full`}
+              >
+                Comprobar respuestas
+              </button>
+            )}
+          </div>
+        )}
+
+        {!matching && (
         <div className="space-y-2.5" role="group" aria-label="Opciones">
           {q.options.map((opt, i) => {
             const s = optionStyle(i);
-            const disabled = currentResolved || (mode === "exam" && myAttempts.length > 0);
+            const disabled = locked;
             return (
               <button
                 key={i}
@@ -149,11 +242,12 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
             );
           })}
         </div>
+        )}
 
-        {mode === "practice" && myAttempts.length > 0 && !currentResolved && (
+        {mode === "practice" && hasTried && !currentResolved && (
           <p role="status" className="flex items-center gap-2 rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-800">
             <IconX className="size-4" />
-            Respuesta incorrecta. Inténtalo de nuevo.
+            {matching ? "Hay filas incorrectas. Corrígelas y vuelve a comprobar." : "Respuesta incorrecta. Inténtalo de nuevo."}
           </p>
         )}
         {mode === "practice" && currentResolved && (
@@ -163,7 +257,7 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
             {failedHere > 0 ? ` (tras ${failedHere} intento${failedHere > 1 ? "s" : ""} fallido${failedHere > 1 ? "s" : ""})` : ""}
           </p>
         )}
-        {mode === "exam" && myAttempts.length > 0 && (
+        {mode === "exam" && hasTried && (
           <p
             role="status"
             className={`flex items-start gap-2 rounded-lg p-3 text-sm font-semibold ${
@@ -174,7 +268,9 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
             <span>
               {isFirstTry(index)
                 ? "Respuesta correcta"
-                : `Respuesta incorrecta. La correcta era: ${LETTERS[q.correctIndex as number]}) ${q.options[q.correctIndex as number]}`}
+                : matching
+                  ? "Respuesta incorrecta. Arriba se muestra la correcta de cada fila fallada."
+                  : `Respuesta incorrecta. La correcta era: ${LETTERS[q.correctIndex as number]}) ${q.options[q.correctIndex as number]}`}
             </span>
           </p>
         )}

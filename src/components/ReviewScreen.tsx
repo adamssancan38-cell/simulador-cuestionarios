@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { IconAlert, IconArrowLeft, IconArrowRight, IconCheck, IconPlus, IconTrash, IconX } from "./Icons";
 import { btnPrimary, btnSecondary, card, input } from "./ui";
+import { isIncomplete, isMatching, needsReview } from "@/lib/questions";
 import { LETTERS } from "@/lib/text";
 import type { Question, SimulatorData } from "@/lib/types";
 
@@ -15,20 +16,29 @@ interface Props {
 
 const PAGE_SIZE = 20;
 const MAX_OPTIONS = 6;
+const MAX_MATCH_OPTIONS = 10;
+const MAX_ROWS = 10;
 
 export default function ReviewScreen({ data, onChange, onContinue, onBack }: Props) {
   const [filter, setFilter] = useState<"all" | "review">("all");
   const [page, setPage] = useState(0);
+  // Ids que se muestran en "Por revisar": se fijan al entrar al filtro para que una pregunta
+  // no desaparezca de la pantalla justo cuando marcas su respuesta correcta.
+  const [frozen, setFrozen] = useState<string[] | null>(null);
   const { questions, summary } = data;
 
   const numbered = useMemo(() => questions.map((q, i) => ({ q, n: i + 1 })), [questions]);
-  const pending = questions.filter((q) => q.review || q.correctIndex === null).length;
-  const shown = filter === "review" ? numbered.filter(({ q }) => q.review || q.correctIndex === null) : numbered;
+  const pending = questions.filter(needsReview).length;
+  const shown =
+    filter === "review"
+      ? numbered.filter(({ q }) => (frozen ? frozen.includes(q.id) : needsReview(q)))
+      : numbered;
+  const resolvedInList = filter === "review" && shown.some(({ q }) => !needsReview(q));
   const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
   const safePage = Math.min(page, pages - 1);
   const slice = shown.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
 
-  const emptyFields = questions.some((q) => !q.text.trim() || q.options.length < 2 || q.options.some((o) => !o.trim()));
+  const emptyFields = questions.some(isIncomplete);
 
   const update = (id: string, patch: Partial<Question>) =>
     onChange(questions.map((q) => (q.id === id ? { ...q, ...patch } : q)));
@@ -37,9 +47,49 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
     update(q.id, { options: q.options.map((o, i) => (i === idx ? value : o)) });
   };
 
+  const setKind = (q: Question, kind: "single" | "matching") => {
+    if (isMatching(q) === (kind === "matching")) return;
+    if (kind === "matching") {
+      const options = q.options.length >= 2 ? q.options : [...q.options, ...Array<string>(2 - q.options.length).fill("")];
+      update(q.id, {
+        kind: "matching",
+        options,
+        prompts: q.prompts ?? ["", "", ""],
+        matches: q.matches ?? [null, null, null],
+        correctIndex: null,
+        review: false,
+        reviewReason: undefined,
+      });
+    } else {
+      update(q.id, { kind: "single", prompts: undefined, matches: undefined, correctIndex: null, review: true, reviewReason: undefined });
+    }
+  };
+
+  const setPrompt = (q: Question, r: number, value: string) =>
+    update(q.id, { prompts: (q.prompts ?? []).map((p, i) => (i === r ? value : p)) });
+
+  const setMatch = (q: Question, r: number, value: number | null) =>
+    update(q.id, { matches: (q.matches ?? []).map((m, i) => (i === r ? value : m)), review: false });
+
+  const addRow = (q: Question) =>
+    update(q.id, { prompts: [...(q.prompts ?? []), ""], matches: [...(q.matches ?? []), null] });
+
+  const removeRow = (q: Question, r: number) => {
+    if ((q.prompts ?? []).length <= 1) return;
+    update(q.id, {
+      prompts: (q.prompts ?? []).filter((_, i) => i !== r),
+      matches: (q.matches ?? []).filter((_, i) => i !== r),
+    });
+  };
+
   const removeOption = (q: Question, idx: number) => {
     if (q.options.length <= 2) return;
     const options = q.options.filter((_, i) => i !== idx);
+    if (isMatching(q)) {
+      const matches = (q.matches ?? []).map((m) => (m === null || m === idx ? null : m > idx ? m - 1 : m));
+      update(q.id, { options, matches });
+      return;
+    }
     let correctIndex = q.correctIndex;
     let review = q.review;
     if (correctIndex === idx) {
@@ -51,7 +101,14 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
     update(q.id, { options, correctIndex, review });
   };
 
-  const markAllReviewed = () => onChange(questions.map((q) => (q.correctIndex !== null ? { ...q, review: false } : q)));
+  const markAllReviewed = () =>
+    onChange(questions.map((q) => (needsReview({ ...q, review: false }) ? q : { ...q, review: false })));
+
+  const openReview = () => {
+    setFilter("review");
+    setFrozen(questions.filter(needsReview).map((q) => q.id));
+    setPage(0);
+  };
 
   const filterBtn = (active: boolean) =>
     `min-h-10 rounded-md px-3 text-sm font-semibold transition ${
@@ -97,6 +154,7 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
             type="button"
             onClick={() => {
               setFilter("all");
+              setFrozen(null);
               setPage(0);
             }}
             className={filterBtn(filter === "all")}
@@ -105,10 +163,7 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
           </button>
           <button
             type="button"
-            onClick={() => {
-              setFilter("review");
-              setPage(0);
-            }}
+            onClick={openReview}
             className={filterBtn(filter === "review")}
           >
             Por revisar ({pending})
@@ -121,6 +176,12 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
         )}
       </div>
 
+      {resolvedInList && (
+        <p className="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-600">
+          Las preguntas ya resueltas se quedan aquí marcadas como revisadas. Pulsa «Por revisar» para actualizar la lista.
+        </p>
+      )}
+
       {shown.length === 0 && (
         <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-center text-sm font-semibold text-emerald-800">
           No hay preguntas pendientes de revisión.
@@ -129,7 +190,8 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
 
       <ul className="space-y-3">
         {slice.map(({ q, n }) => {
-          const flagged = q.review || q.correctIndex === null;
+          const flagged = needsReview(q);
+          const matching = isMatching(q);
           return (
             <li
               key={q.id}
@@ -155,11 +217,35 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
                 <p className="flex items-start gap-2 rounded-lg bg-amber-50 p-2.5 text-sm font-medium text-amber-900">
                   <IconAlert className="mt-0.5 size-4 shrink-0" />
                   <span>
-                    {q.reviewReason ?? "Selecciona la respuesta correcta."}
-                    {q.correctIndex === null && " Elige la respuesta correcta para continuar."}
+                    {q.reviewReason ?? (matching ? "Elige la respuesta correcta de cada fila." : "Selecciona la respuesta correcta.")}
+                    {!matching && q.correctIndex === null && " Elige la respuesta correcta para continuar."}
                   </span>
                 </p>
               )}
+
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Tipo de pregunta</p>
+                <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-1" role="group" aria-label={`Tipo de la pregunta ${n}`}>
+                  {(
+                    [
+                      ["single", "Opción múltiple"],
+                      ["matching", "Emparejar"],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setKind(q, k)}
+                      aria-pressed={matching === (k === "matching")}
+                      className={`min-h-10 rounded-md px-2 text-sm font-semibold transition ${
+                        matching === (k === "matching") ? "bg-white text-blue-800 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <textarea
                 value={q.text}
@@ -169,24 +255,89 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
                 className={`${input} font-medium`}
               />
 
+              {matching && (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Filas: escribe el texto y elige su respuesta correcta
+                  </p>
+                  {(q.prompts ?? []).map((p, r) => {
+                    const m = q.matches?.[r] ?? null;
+                    return (
+                      <div key={r} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                        <div className="flex items-center gap-2">
+                          <input
+                            value={p}
+                            onChange={(e) => setPrompt(q, r, e.target.value)}
+                            placeholder={`Texto de la fila ${r + 1}`}
+                            aria-label={`Texto de la fila ${r + 1} de la pregunta ${n}`}
+                            className={`${input} min-h-10`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeRow(q, r)}
+                            disabled={(q.prompts ?? []).length <= 1}
+                            aria-label={`Quitar fila ${r + 1}`}
+                            className="flex size-10 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-30"
+                          >
+                            <IconX className="size-4" />
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={m === null ? "" : String(m)}
+                            onChange={(e) => setMatch(q, r, e.target.value === "" ? null : Number(e.target.value))}
+                            aria-label={`Respuesta correcta de la fila ${r + 1} de la pregunta ${n}`}
+                            className={`${input} min-h-10 min-w-0 ${m !== null ? "border-emerald-600 bg-emerald-50" : ""}`}
+                          >
+                            <option value="">Elegir respuesta correcta…</option>
+                            {q.options.map((o, i) => (
+                              <option key={i} value={i}>
+                                {LETTERS[i]}) {o.trim() ? o : "(vacía)"}
+                              </option>
+                            ))}
+                          </select>
+                          <span
+                            className={`flex size-10 shrink-0 items-center justify-center rounded-md ${
+                              m !== null ? "bg-emerald-700 text-white" : "bg-amber-100 text-amber-800"
+                            }`}
+                            aria-label={m !== null ? "Respuesta definida" : "Falta definir la respuesta"}
+                          >
+                            {m !== null ? <IconCheck className="size-5" /> : <IconAlert className="size-4" />}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <p className="pt-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Respuestas disponibles (lista desplegable)
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-2">
                 {q.options.map((opt, i) => {
-                  const isCorrect = q.correctIndex === i;
+                  const isCorrect = !matching && q.correctIndex === i;
                   return (
                     <div key={i} className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => update(q.id, { correctIndex: i, review: false })}
-                        aria-label={`Marcar opción ${LETTERS[i]} como correcta`}
-                        aria-pressed={isCorrect}
-                        className={`flex size-10 shrink-0 items-center justify-center rounded-md border text-sm font-semibold transition ${
-                          isCorrect
-                            ? "border-emerald-700 bg-emerald-700 text-white"
-                            : "border-slate-300 bg-white text-slate-500 hover:border-slate-400"
-                        }`}
-                      >
-                        {isCorrect ? <IconCheck className="size-5" /> : LETTERS[i]}
-                      </button>
+                      {matching ? (
+                        <span className="flex size-10 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-sm font-semibold text-slate-500">
+                          {LETTERS[i]}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => update(q.id, { correctIndex: i, review: false })}
+                          aria-label={`Marcar opción ${LETTERS[i]} como correcta`}
+                          aria-pressed={isCorrect}
+                          className={`flex size-10 shrink-0 items-center justify-center rounded-md border text-sm font-semibold transition ${
+                            isCorrect
+                              ? "border-emerald-700 bg-emerald-700 text-white"
+                              : "border-slate-300 bg-white text-slate-500 hover:border-slate-400"
+                          }`}
+                        >
+                          {isCorrect ? <IconCheck className="size-5" /> : LETTERS[i]}
+                        </button>
+                      )}
                       <input
                         value={opt}
                         onChange={(e) => setOption(q, i, e.target.value)}
@@ -208,13 +359,25 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
               </div>
 
               <div className="flex flex-wrap gap-2">
-                {q.options.length < MAX_OPTIONS && (
-                  <button type="button" onClick={() => update(q.id, { options: [...q.options, ""] })} className={`${btnSecondary} min-h-10 px-3`}>
+                {matching && (q.prompts ?? []).length < MAX_ROWS && (
+                  <button type="button" onClick={() => addRow(q)} className={`${btnSecondary} min-h-10 px-3`}>
                     <IconPlus className="size-4" />
-                    Agregar opción
+                    Agregar fila
                   </button>
                 )}
-                {q.review && q.correctIndex !== null && (
+                {q.options.length < (matching ? MAX_MATCH_OPTIONS : MAX_OPTIONS) && (
+                  <button type="button" onClick={() => update(q.id, { options: [...q.options, ""] })} className={`${btnSecondary} min-h-10 px-3`}>
+                    <IconPlus className="size-4" />
+                    {matching ? "Agregar respuesta" : "Agregar opción"}
+                  </button>
+                )}
+                {!flagged && filter === "review" && (
+                  <span className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-emerald-50 px-3 text-sm font-semibold text-emerald-800">
+                    <IconCheck className="size-4" />
+                    Revisada
+                  </span>
+                )}
+                {!matching && q.review && q.correctIndex !== null && (
                   <button
                     type="button"
                     onClick={() => update(q.id, { review: false })}

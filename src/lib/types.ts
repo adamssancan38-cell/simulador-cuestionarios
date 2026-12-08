@@ -1,9 +1,18 @@
+export type QuestionKind = "single" | "matching";
+
 export interface Question {
   id: string;
   text: string;
+  /** Opción múltiple: las opciones. Emparejar: la lista de respuestas disponibles. */
   options: string[];
-  /** Índice de la opción correcta; null si aún no se resolvió. */
+  /** Índice de la opción correcta; null si aún no se resolvió (solo opción múltiple). */
   correctIndex: number | null;
+  /** Tipo de pregunta. Si falta, es opción múltiple. */
+  kind?: QuestionKind;
+  /** Emparejar: el texto de cada fila. */
+  prompts?: string[];
+  /** Emparejar: índice de la respuesta correcta de cada fila (null = sin definir). */
+  matches?: (number | null)[];
   /** true si necesita revisión manual. */
   review: boolean;
   reviewReason?: string;
@@ -58,6 +67,8 @@ export interface QuestionResult {
   solved: boolean;
   /** Acertó al primer intento. */
   firstTry: boolean;
+  /** Emparejar: lo que eligió en cada fila en la primera comprobación. */
+  firstAnswers?: (number | null)[];
 }
 
 export interface QuizResult {
