@@ -1,0 +1,322 @@
+"use client";
+
+import { CHECK_MARK, COMPLETE_MARK, CROSS_MARK, SELECTED_MARK, cleanLine } from "./text";
+
+export type ProgressFn = (message: string, percent: number) => void;
+
+export interface PdfReadResult {
+  text: string;
+  pages: number;
+  ocrPages: number;
+}
+
+export interface RawItem {
+  str: string;
+  transform: number[];
+  width: number;
+  height: number;
+}
+
+const EDGE_ZONE = 0.05; // 5% superior/inferior: encabezados y pies de página
+const KEEP_AT_EDGE_RE = /^(?:Question|Pregunta)\s+\d+|^[a-fA-F][.)]\s/i;
+
+const PRIVATE_RE = /[\uE000-\uF8FF]/;
+const PRIVATE_G = /[\uE000-\uF8FF]/g;
+const LABEL_RE = /^[a-fA-F][.)]$/;
+/** Columna donde Moodle dibuja la letra de cada opción (a., b., c., d.). */
+const LABEL_X_MIN = 70;
+const LABEL_X_MAX = 98;
+const OPTION_TEXT_X_MIN = 98;
+const MAX_OPTION_DY = 32;
+
+function groupIntoLines(items: RawItem[], pageHeight: number): string[] {
+  const valid = items.filter((i) => typeof i.str === "string" && i.str.length > 0);
+  const sorted = [...valid].sort((a, b) => {
+    const dy = b.transform[5] - a.transform[5];
+    return Math.abs(dy) > 0.01 ? dy : a.transform[4] - b.transform[4];
+  });
+
+  const groups: { y: number; h: number; items: RawItem[] }[] = [];
+  for (const it of sorted) {
+    const y = it.transform[5];
+    const h = Math.max(it.height || 0, 6);
+    const g = groups.find((gr) => Math.abs(gr.y - y) <= Math.max(3, Math.min(gr.h, h) * 0.45));
+    if (g) g.items.push(it);
+    else groups.push({ y, h, items: [it] });
+  }
+  groups.sort((a, b) => b.y - a.y);
+
+  const lines: string[] = [];
+  for (const g of groups) {
+    g.items.sort((a, b) => a.transform[4] - b.transform[4]);
+    let text = "";
+    let prevEnd: number | null = null;
+    for (const it of g.items) {
+      const x = it.transform[4];
+      if (prevEnd !== null && x - prevEnd > g.h * 0.15 && !text.endsWith(" ") && !it.str.startsWith(" ")) {
+        text += " ";
+      }
+      text += it.str;
+      prevEnd = x + (it.width || 0);
+    }
+    const clean = cleanLine(text);
+    if (!clean) continue;
+    const inEdge = g.y > pageHeight * (1 - EDGE_ZONE) || g.y < pageHeight * EDGE_ZONE;
+    if (inEdge && !KEEP_AT_EDGE_RE.test(clean)) continue;
+    lines.push(clean);
+  }
+  return lines;
+}
+
+/**
+ * Convierte los fragmentos de una página en líneas de texto.
+ *
+ * En las revisiones de Moodle cada opción se dibuja con la letra a la izquierda
+ * (columna fija), el texto a su derecha (a veces en varias líneas, centrado
+ * verticalmente respecto a la letra) y el ícono de palomita/X al final. Para no
+ * mezclar esas piezas con el enunciado ni con la explicación, las opciones se
+ * reconstruyen por posición y se emiten como una sola línea marcada como completa.
+ */
+export function itemsToLines(items: RawItem[], pageHeight: number): string[] {
+  const labels = items
+    .filter((i) => LABEL_RE.test(i.str.trim()) && i.transform[4] >= LABEL_X_MIN && i.transform[4] <= LABEL_X_MAX)
+    .sort((a, b) => b.transform[5] - a.transform[5]);
+
+  if (labels.length === 0) return groupIntoLines(items, pageHeight);
+
+  const labelSet = new Set(labels);
+  const bucket = new Map<RawItem, RawItem[]>(labels.map((l) => [l, []]));
+  const rest: RawItem[] = [];
+
+  for (const it of items) {
+    if (labelSet.has(it)) continue;
+    const isIcon = PRIVATE_RE.test(it.str);
+    const x = it.transform[4];
+    if (!it.str.trim() && !isIcon) continue;
+    if (x >= OPTION_TEXT_X_MIN || isIcon) {
+      let best: RawItem | null = null;
+      let bestDy = Infinity;
+      for (const l of labels) {
+        const dy = Math.abs(l.transform[5] - it.transform[5]);
+        if (dy < bestDy) {
+          best = l;
+          bestDy = dy;
+        }
+      }
+      if (best && bestDy <= MAX_OPTION_DY) {
+        bucket.get(best)!.push(it);
+        continue;
+      }
+    }
+    rest.push(it);
+  }
+
+  // Opciones reconstruidas, una línea por opción
+  const optionLines = labels.map((l) => {
+    const parts = bucket.get(l)!;
+    const textParts = parts
+      .filter((p) => p.str.replace(PRIVATE_G, "").trim())
+      .sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4]);
+    const icons = parts.map((p) => (p.str.match(PRIVATE_G) ?? []).join("")).join("");
+    const body = cleanLine(textParts.map((p) => p.str.replace(PRIVATE_G, "")).join(" "));
+    return `${COMPLETE_MARK}${icons} ${l.str.trim()} ${body}`.replace(/\s+/g, " ").trim();
+  });
+
+  return mergeByPosition(rest, pageHeight, labels, optionLines);
+}
+
+/** Intercala las líneas de opciones entre el resto del texto según su posición vertical. */
+function mergeByPosition(rest: RawItem[], pageHeight: number, labels: RawItem[], optionLines: string[]): string[] {
+  type Entry = { y: number; text: string };
+  const entries: Entry[] = [];
+
+  // Líneas del resto con su coordenada y (se agrupan igual que groupIntoLines)
+  const valid = rest.filter((i) => typeof i.str === "string" && i.str.length > 0);
+  const sorted = [...valid].sort((a, b) => {
+    const dy = b.transform[5] - a.transform[5];
+    return Math.abs(dy) > 0.01 ? dy : a.transform[4] - b.transform[4];
+  });
+  const groups: { y: number; h: number; items: RawItem[] }[] = [];
+  for (const it of sorted) {
+    const y = it.transform[5];
+    const h = Math.max(it.height || 0, 6);
+    const g = groups.find((gr) => Math.abs(gr.y - y) <= Math.max(3, Math.min(gr.h, h) * 0.45));
+    if (g) g.items.push(it);
+    else groups.push({ y, h, items: [it] });
+  }
+  for (const g of groups) {
+    g.items.sort((a, b) => a.transform[4] - b.transform[4]);
+    let text = "";
+    let prevEnd: number | null = null;
+    for (const it of g.items) {
+      const x = it.transform[4];
+      if (prevEnd !== null && x - prevEnd > g.h * 0.15 && !text.endsWith(" ") && !it.str.startsWith(" ")) text += " ";
+      text += it.str;
+      prevEnd = x + (it.width || 0);
+    }
+    const clean = cleanLine(text);
+    if (!clean) continue;
+    const inEdge = g.y > pageHeight * (1 - EDGE_ZONE) || g.y < pageHeight * EDGE_ZONE;
+    if (inEdge && !KEEP_AT_EDGE_RE.test(clean)) continue;
+    entries.push({ y: g.y, text: clean });
+  }
+  labels.forEach((l, i) => entries.push({ y: l.transform[5], text: optionLines[i] }));
+  entries.sort((a, b) => b.y - a.y);
+  return entries.map((e) => e.text);
+}
+
+/* ---------------------------- OCR de respaldo ---------------------------- */
+
+interface OcrLine {
+  text: string;
+  bbox: { x0: number; y0: number; x1: number; y1: number };
+}
+
+function regionStats(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+  const W = ctx.canvas.width;
+  const H = ctx.canvas.height;
+  const x0 = Math.max(0, Math.floor(x));
+  const y0 = Math.max(0, Math.floor(y));
+  const x1 = Math.min(W, Math.ceil(x + w));
+  const y1 = Math.min(H, Math.ceil(y + h));
+  if (x1 <= x0 || y1 <= y0) return { green: 0, red: 0, darkRatio: 0 };
+  const data = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+  let green = 0;
+  let red = 0;
+  let dark = 0;
+  const total = data.length / 4;
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    if (g > 110 && g > r + 40 && g > b + 40) green++;
+    else if (r > 150 && r > g + 80 && r > b + 80) red++;
+    else if (Math.abs(r - g) < 25 && Math.abs(g - b) < 25 && r < 150) dark++;
+  }
+  return { green, red, darkRatio: total ? dark / total : 0 };
+}
+
+/** Detecta palomita verde, X roja y círculo relleno junto a una línea de opción. */
+function detectMarks(ctx: CanvasRenderingContext2D, bbox: OcrLine["bbox"]) {
+  const h = Math.max(bbox.y1 - bbox.y0, 10);
+  const pad = h * 0.3;
+  const right = regionStats(ctx, bbox.x1 - h * 0.5, bbox.y0 - pad, h * 8, h + pad * 2);
+  const left = regionStats(ctx, bbox.x0 - h * 6, bbox.y0 - pad, h * 6, h + pad * 2);
+  const radio = regionStats(ctx, bbox.x0 - h * 2.6, bbox.y0, h * 2.4, h);
+  const minPx = Math.max(12, h * 0.6);
+  const green = right.green + left.green;
+  const red = right.red + left.red;
+  return {
+    check: green >= minPx && green > red,
+    cross: red >= minPx && red >= green,
+    selected: radio.darkRatio > 0.1,
+  };
+}
+
+const OPTION_START_RE = /^[a-fA-F][.)]\s?/;
+
+async function ocrPage(
+  page: import("pdfjs-dist").PDFPageProxy,
+  worker: import("tesseract.js").Worker,
+  pageHeightPx: number
+): Promise<string[]> {
+  const viewport = page.getViewport({ scale: 2 });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return [];
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvas, viewport }).promise;
+
+  const { data } = await worker.recognize(canvas, {}, { blocks: true });
+  const ocrLines: OcrLine[] = [];
+  for (const b of data.blocks ?? []) {
+    for (const p of b.paragraphs ?? []) {
+      for (const l of p.lines ?? []) {
+        if (l.text && l.text.trim()) ocrLines.push({ text: l.text, bbox: l.bbox });
+      }
+    }
+  }
+  if (!ocrLines.length) {
+    return data.text ? data.text.split("\n").map(cleanLine).filter(Boolean) : [];
+  }
+
+  ocrLines.sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
+  const out: string[] = [];
+  for (const l of ocrLines) {
+    let text = cleanLine(l.text);
+    // El radio suele leerse como "O", "©" o "@" antes de la letra.
+    text = text.replace(/^[^A-Za-z0-9¿¡]{0,3}\s*[Oo@©®(]?\s*(?=[a-fA-F][.)]\s)/, "");
+    const inEdge = l.bbox.y0 < pageHeightPx * EDGE_ZONE || l.bbox.y1 > pageHeightPx * (1 - EDGE_ZONE);
+    if (inEdge && !KEEP_AT_EDGE_RE.test(text)) continue;
+    if (OPTION_START_RE.test(text)) {
+      const m = detectMarks(ctx, l.bbox);
+      text =
+        (m.check ? CHECK_MARK : "") + (m.cross ? CROSS_MARK : "") + (m.selected ? SELECTED_MARK : "") + " " + text;
+    }
+    out.push(text);
+  }
+  return out;
+}
+
+/* ------------------------------ Lectura PDF ------------------------------ */
+
+export async function readPdfFile(file: File, onProgress?: ProgressFn): Promise<PdfReadResult> {
+  const pdfjs = await import("pdfjs-dist");
+  pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+
+  const data = new Uint8Array(await file.arrayBuffer());
+  const loadingTask = pdfjs.getDocument({ data });
+  const doc = await loadingTask.promise;
+  const pages = doc.numPages;
+
+  let worker: import("tesseract.js").Worker | null = null;
+  let ocrPages = 0;
+  const allLines: string[] = [];
+
+  try {
+    for (let p = 1; p <= pages; p++) {
+      onProgress?.(`Leyendo ${file.name}: página ${p} de ${pages}`, ((p - 1) / pages) * 100);
+      const page = await doc.getPage(p);
+      const viewport = page.getViewport({ scale: 1 });
+      const content = await page.getTextContent();
+      const items = content.items.filter((i) => "str" in i) as unknown as RawItem[];
+      const lines = itemsToLines(items, viewport.height);
+      // Una página con capa de texto (aunque solo tenga encabezado y pie, como la
+      // última hoja de cada intento) no necesita OCR. Solo se usa OCR si no hay texto.
+      const rawChars = items.reduce((n, i) => n + i.str.replace(/\s/g, "").length, 0);
+
+      if (rawChars >= 20) {
+        allLines.push(...lines);
+      } else {
+        // Sin capa de texto: OCR de respaldo
+        ocrPages++;
+        onProgress?.(`Página ${p} de ${pages} sin texto: aplicando OCR (puede tardar)…`, ((p - 1) / pages) * 100);
+        if (!worker) {
+          const { createWorker } = await import("tesseract.js");
+          worker = await createWorker(["eng", "spa"], 1, {
+            logger: (m) => {
+              if (m.status === "recognizing text") {
+                onProgress?.(
+                  `OCR página ${p} de ${pages}: ${Math.round(m.progress * 100)}%`,
+                  ((p - 1 + m.progress) / pages) * 100
+                );
+              }
+            },
+          });
+        }
+        const ocrLines = await ocrPage(page, worker, viewport.height * 2);
+        allLines.push(...ocrLines);
+      }
+      page.cleanup();
+    }
+  } finally {
+    if (worker) await worker.terminate();
+    await loadingTask.destroy();
+  }
+
+  onProgress?.("Analizando preguntas…", 100);
+  return { text: allLines.join("\n"), pages, ocrPages };
+}

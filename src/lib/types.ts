@@ -1,0 +1,75 @@
+export interface Question {
+  id: string;
+  text: string;
+  options: string[];
+  /** Índice de la opción correcta; null si aún no se resolvió. */
+  correctIndex: number | null;
+  /** true si necesita revisión manual. */
+  review: boolean;
+  reviewReason?: string;
+}
+
+/** Bloque leído del documento, antes de eliminar duplicados. */
+export interface ParsedBlock {
+  question: string;
+  options: string[];
+  answerIndex: number | null;
+  /** Índices de opciones que se sabe que son INCORRECTAS (X roja). */
+  wrongIndexes: number[];
+  /** Problemas estructurales que siempre requieren revisión. */
+  issues: string[];
+}
+
+export interface ParseResult {
+  questions: Question[];
+  /** Bloques de pregunta leídos (con repetidos). */
+  blocks: number;
+  /** Preguntas únicas detectadas. */
+  unique: number;
+  /** Preguntas marcadas para revisión. */
+  toReview: number;
+  /** Repetidas descartadas. */
+  duplicates: number;
+}
+
+export interface SimulatorData {
+  name: string;
+  questions: Question[];
+  summary: Omit<ParseResult, "questions">;
+  /** Aviso informativo (p. ej. se usó OCR). */
+  note?: string;
+}
+
+export type QuizMode = "practice" | "exam";
+export type QuizOrder = "original" | "random";
+
+export interface QuizConfig {
+  mode: QuizMode;
+  /** Cantidad solicitada (número) o "all". */
+  requested: number | "all";
+  order: QuizOrder;
+}
+
+export interface QuestionResult {
+  question: Question;
+  /** Todas las opciones elegidas, en orden. */
+  attempts: number[];
+  /** Respondida correctamente (en práctica: acertó en algún momento). */
+  solved: boolean;
+  /** Acertó al primer intento. */
+  firstTry: boolean;
+}
+
+export interface QuizResult {
+  mode: QuizMode;
+  results: QuestionResult[];
+  correct: number;
+  wrong: number;
+  unanswered: number;
+  total: number;
+  percentage: number;
+  /** Nota sobre 10. */
+  grade: number;
+  seconds: number;
+  finishedAt: number;
+}
