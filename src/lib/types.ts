@@ -27,6 +27,8 @@ export interface ParsedBlock {
   wrongIndexes: number[];
   /** Problemas estructurales que siempre requieren revisión. */
   issues: string[];
+  /** Pregunta de emparejar: filas con el texto elegido y si Moodle la marcó correcta. */
+  matching?: { rows: { prompt: string; answer: string; state: "correct" | "wrong" | "unknown" }[] };
 }
 
 export interface ParseResult {

@@ -5,6 +5,9 @@ export const CROSS_RE = /[\uF057\uF00D]/;
 export const SELECTED_MARK = "\uE001";
 /** Marca interna: la línea es una opción completa (ya reunida por posición). */
 export const COMPLETE_MARK = "\uE002";
+/** Marca interna: la línea es una fila de emparejar (texto de la fila, separador, respuesta). */
+export const MATCH_MARK = "\uE004";
+export const MATCH_SEP = "\u2016";
 export const CHECK_MARK = "\uF058";
 export const CROSS_MARK = "\uF057";
 const PRIVATE_USE_RE = /[\uE000-\uF8FF]/g;

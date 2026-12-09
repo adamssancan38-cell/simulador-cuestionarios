@@ -6,10 +6,70 @@ import { newId, normalizeKey } from "./text";
  * correcta combinando la información de todos los intentos.
  * Las opciones se comparan por TEXTO (Moodle puede barajarlas entre intentos).
  */
+function mergeMatching(list: ParsedBlock[]): Question {
+  const base = list[0];
+  const prompts = base.matching!.rows.map((r) => r.prompt);
+  const promptKeys = prompts.map(normalizeKey);
+
+  // Respuestas disponibles: todas las vistas en cualquier intento, sin repetir, en orden alfabético
+  const pool = new Map<string, string>();
+  for (const b of list)
+    for (const r of b.matching!.rows) {
+      const k = normalizeKey(r.answer);
+      if (k && !pool.has(k)) pool.set(k, r.answer);
+    }
+  const poolKeys = [...pool.keys()].sort((a, b) => a.localeCompare(b, "es"));
+  const options = poolKeys.map((k) => pool.get(k) as string);
+
+  const reasons = new Set<string>();
+  list.forEach((b) => b.issues.forEach((i) => reasons.add(i)));
+  const hasCleanBlock = list.some((b) => b.issues.length === 0);
+  const issues = hasCleanBlock ? [] : [...reasons];
+
+  const right = promptKeys.map(() => new Set<string>());
+  const wrong = promptKeys.map(() => new Set<string>());
+  for (const b of list)
+    for (const r of b.matching!.rows) {
+      const i = promptKeys.indexOf(normalizeKey(r.prompt));
+      if (i === -1) continue;
+      if (r.state === "correct") right[i].add(normalizeKey(r.answer));
+      else if (r.state === "wrong") wrong[i].add(normalizeKey(r.answer));
+    }
+
+  const matches: (number | null)[] = promptKeys.map((_, i) => {
+    if (right[i].size === 1) return poolKeys.indexOf([...right[i]][0]);
+    if (right[i].size > 1) issues.push(`La fila "${prompts[i]}" tiene respuestas distintas entre intentos.`);
+    return null;
+  });
+  // Deducción: si a una fila le queda una sola respuesta posible sin usar, es esa
+  matches.forEach((m, i) => {
+    if (m !== null) return;
+    const free = poolKeys
+      .map((k, idx) => ({ k, idx }))
+      .filter(({ k, idx }) => !matches.includes(idx) && !wrong[i].has(k));
+    if (free.length === 1) matches[i] = free[0].idx;
+  });
+  if (matches.some((m) => m === null)) issues.push("No se pudo determinar la respuesta correcta de todas las filas.");
+
+  return {
+    id: newId(),
+    text: base.question,
+    options,
+    correctIndex: null,
+    kind: "matching",
+    prompts,
+    matches,
+    review: issues.length > 0,
+    reviewReason: issues.length ? issues.join(" ") : undefined,
+  };
+}
+
 export function mergeBlocks(blocks: ParsedBlock[]): ParseResult {
   const groups = new Map<string, ParsedBlock[]>();
   for (const b of blocks) {
-    const key = normalizeKey(b.question) || `__vacio_${groups.size}`;
+    const key = b.matching
+      ? `match|${normalizeKey(b.question)}|${b.matching.rows.map((r) => normalizeKey(r.prompt)).sort().join("|")}`
+      : normalizeKey(b.question) || `__vacio_${groups.size}`;
     const list = groups.get(key);
     if (list) list.push(b);
     else groups.set(key, [b]);
@@ -18,6 +78,10 @@ export function mergeBlocks(blocks: ParsedBlock[]): ParseResult {
   const questions: Question[] = [];
 
   for (const list of groups.values()) {
+    if (list[0].matching) {
+      questions.push(mergeMatching(list));
+      continue;
+    }
     const base = list[0];
     const baseKeys = base.options.map(normalizeKey);
 

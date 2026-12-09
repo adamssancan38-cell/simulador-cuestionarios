@@ -1,6 +1,8 @@
 import type { ParsedBlock } from "./types";
 import {
   COMPLETE_MARK,
+  MATCH_MARK,
+  MATCH_SEP,
   CHECK_RE,
   CROSS_RE,
   SELECTED_MARK,
@@ -58,6 +60,7 @@ interface Raw {
   mark: number | null;
   maxMark: number | null;
   correctText: string;
+  matchRows: { prompt: string; answer: string; check: boolean; cross: boolean }[];
 }
 
 function num(s: string): number {
@@ -129,6 +132,19 @@ function parseRawBlocks(text: string): Raw[] {
     if (!cur) return;
     const line = cleanLine(raw);
     if (!line) return;
+
+    // Fila de una pregunta de emparejar (texto de la fila ‖ respuesta elegida)
+    if (line.includes(MATCH_MARK) && state !== "stopped" && state !== "correct") {
+      const parts = cleanLine(stripIcons(line)).split(MATCH_SEP);
+      cur.matchRows.push({
+        prompt: cleanLine(parts[0] ?? ""),
+        answer: cleanLine(parts.slice(1).join(" ")),
+        check: CHECK_RE.test(line),
+        cross: CROSS_RE.test(line),
+      });
+      if (state === "head") state = "question";
+      return;
+    }
 
     const hasCheck = CHECK_RE.test(line);
     const hasCross = CROSS_RE.test(line);
@@ -245,6 +261,7 @@ function parseRawBlocks(text: string): Raw[] {
         mark: null,
         maxMark: null,
         correctText: "",
+        matchRows: [],
       };
       blocks.push(cur);
       state = "head";
@@ -264,6 +281,19 @@ export function parseMoodleBlocks(text: string): ParsedBlock[] {
   return raws.map((r): ParsedBlock => {
     const issues: string[] = [];
     const question = r.question.replace(/\s+/g, " ").trim();
+
+    if (r.matchRows.length >= 2) {
+      const full = r.maxMark !== null && r.maxMark > 0 && r.mark !== null && r.mark >= r.maxMark - 1e-9;
+      const allRight = r.status === "correct" || full;
+      const rows = r.matchRows.map((m) => ({
+        prompt: m.prompt,
+        answer: m.answer,
+        state: (m.check ? "correct" : m.cross ? "wrong" : allRight ? "correct" : "unknown") as "correct" | "wrong" | "unknown",
+      }));
+      if (!question) issues.push("Falta el enunciado.");
+      if (rows.some((m) => !m.prompt || !m.answer)) issues.push("Hay una fila con texto o respuesta vacíos.");
+      return { question, options: [], answerIndex: null, wrongIndexes: [], issues, matching: { rows } };
+    }
     const options = r.options.map((o) => o.text.replace(/\s+/g, " ").trim());
 
     if (!question) issues.push("Falta el enunciado.");

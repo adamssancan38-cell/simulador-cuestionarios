@@ -1,6 +1,6 @@
 "use client";
 
-import { CHECK_MARK, COMPLETE_MARK, CROSS_MARK, SELECTED_MARK, cleanLine } from "./text";
+import { CHECK_MARK, COMPLETE_MARK, CROSS_MARK, MATCH_MARK, MATCH_SEP, SELECTED_MARK, cleanLine } from "./text";
 
 export type ProgressFn = (message: string, percent: number) => void;
 
@@ -77,7 +77,7 @@ function groupIntoLines(items: RawItem[], pageHeight: number): string[] {
  * mezclar esas piezas con el enunciado ni con la explicación, las opciones se
  * reconstruyen por posición y se emiten como una sola línea marcada como completa.
  */
-export function itemsToLines(items: RawItem[], pageHeight: number): string[] {
+function pageToLines(items: RawItem[], pageHeight: number): string[] {
   const labels = items
     .filter((i) => LABEL_RE.test(i.str.trim()) && i.transform[4] >= LABEL_X_MIN && i.transform[4] <= LABEL_X_MAX)
     .sort((a, b) => b.transform[5] - a.transform[5]);
@@ -93,7 +93,10 @@ export function itemsToLines(items: RawItem[], pageHeight: number): string[] {
     const isIcon = PRIVATE_RE.test(it.str);
     const x = it.transform[4];
     if (!it.str.trim() && !isIcon) continue;
-    if (x >= OPTION_TEXT_X_MIN || isIcon) {
+    // Número de página ("3/13") o URL del pie: no son parte de ninguna opción
+    const inEdgeZone = it.transform[5] > pageHeight * (1 - EDGE_ZONE) || it.transform[5] < pageHeight * EDGE_ZONE;
+    const isFooter = inEdgeZone && (/^\d{1,3}\s*\/\s*\d{1,3}$/.test(it.str.trim()) || /^https?:\/\//i.test(it.str.trim()));
+    if ((x >= OPTION_TEXT_X_MIN || isIcon) && !isFooter) {
       let best: RawItem | null = null;
       let bestDy = Infinity;
       for (const l of labels) {
@@ -123,6 +126,143 @@ export function itemsToLines(items: RawItem[], pageHeight: number): string[] {
   });
 
   return mergeByPosition(rest, pageHeight, labels, optionLines);
+}
+
+/** Separación mínima entre el margen del texto de las filas y la columna de respuestas. */
+const MATCH_ANSWER_GAP = 25;
+const MATCH_ROW_DY = 4;
+/** Separación vertical máxima entre líneas de una misma fila (las filas distan al menos ~25). */
+const MATCH_CLUSTER_GAP = 20;
+const HEAD_ITEM_RE = /^(?:Question|Pregunta)(?:\s+\d+)?$/i;
+const HEADER_TOKEN_RE =
+  /^(?:Question|Pregunta)\b|^Flag question|^Remove flag|^Marcar pregunta|^Quitar marca|^Mark\b|^Puntúa|^Marked out of|^(?:Correct|Incorrect|Partially|Not |Answer saved|Requires grading|Correcta|Incorrecta|Parcialmente|Sin contestar)/i;
+const MATCH_STOP_RE =
+  /^(?:The correct answers?\b|La respuesta correcta|Your answer|Tu respuesta|Finish review|Finalizar revisi|Feedback|Retroalimentaci)/i;
+
+const textOf = (i: RawItem) => i.str.replace(PRIVATE_G, "").trim();
+
+/**
+ * Preguntas de emparejar ("Identifique al que corresponda"): a la izquierda va el texto de
+ * cada fila y a la derecha la respuesta elegida en la lista desplegable, con su ícono de
+ * palomita/X debajo. Cada fila se reúne en un solo fragmento sintético marcado con MATCH_MARK.
+ */
+function extractMatchingRows(items: RawItem[], pageHeight: number): RawItem[] | null {
+  const hasLabels = items.some(
+    (i) => LABEL_RE.test(i.str.trim()) && i.transform[4] >= LABEL_X_MIN && i.transform[4] <= LABEL_X_MAX
+  );
+  if (hasLabels) return null;
+
+  const lo = pageHeight * EDGE_ZONE;
+  const hi = pageHeight * (1 - EDGE_ZONE);
+  const body = items.filter((i) => i.transform[5] > lo && i.transform[5] < hi);
+
+  const stops = body.filter((i) => MATCH_STOP_RE.test(textOf(i)));
+  const stopY = stops.length ? Math.max(...stops.map((i) => i.transform[5])) : -Infinity;
+  const usable = body.filter((i) => i.transform[5] > stopY + 1);
+
+  // La columna del texto de las filas empieza en el margen izquierdo del contenido; la de
+  // respuestas queda más a la derecha (su posición cambia según el ancho de los textos).
+  // Se descarta todo lo que comparta línea con el encabezado ("Question 18", estado, puntaje)
+  const headerYs = usable.filter((i) => HEADER_TOKEN_RE.test(textOf(i))).map((i) => i.transform[5]);
+  const content = usable.filter(
+    (i) => textOf(i) && !headerYs.some((hy) => Math.abs(hy - i.transform[5]) <= MATCH_ROW_DY)
+  );
+  if (!content.length) return null;
+  const leftX = Math.min(...content.map((i) => i.transform[4]));
+  const left = content.filter((i) => i.transform[4] < leftX + MATCH_ANSWER_GAP);
+  const right = content.filter((i) => i.transform[4] >= leftX + MATCH_ANSWER_GAP);
+
+  // Se agrupan las líneas en bloques (una fila = un bloque; el texto que se ajusta en varias
+  // líneas queda junto) y se emparejan en orden: i-ésimo texto de fila con i-ésima respuesta.
+  const lineOf = (items: RawItem[]) => {
+    const sorted = [...items].sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4]);
+    const lines: { y: number; items: RawItem[] }[] = [];
+    for (const it of sorted) {
+      const ln = lines.find((l) => Math.abs(l.y - it.transform[5]) <= MATCH_ROW_DY);
+      if (ln) ln.items.push(it);
+      else lines.push({ y: it.transform[5], items: [it] });
+    }
+    return lines;
+  };
+  type Cluster = { top: number; bottom: number; items: RawItem[] };
+  const cluster = (items: RawItem[]): Cluster[] => {
+    const out: Cluster[] = [];
+    for (const ln of lineOf(items)) {
+      const last = out[out.length - 1];
+      if (last && last.bottom - ln.y <= MATCH_CLUSTER_GAP) {
+        last.items.push(...ln.items);
+        last.bottom = ln.y;
+      } else out.push({ top: ln.y, bottom: ln.y, items: [...ln.items] });
+    }
+    return out;
+  };
+
+  const answerClusters = cluster(right);
+  if (answerClusters.length < 2) return null;
+  const n = answerClusters.length;
+  const promptClusters = cluster(left).slice(-n);
+  if (promptClusters.length !== n) return null;
+  // La primera fila debe empezar junto a la primera respuesta (no más de dos filas por encima)
+  if (promptClusters[0].top - answerClusters[0].top > 40) return null;
+
+  const icons = usable.filter((i) => PRIVATE_RE.test(i.str) && !textOf(i));
+  const iconsOf: string[] = answerClusters.map(() => "");
+  const consumed = new Set<RawItem>();
+  for (const ic of icons) {
+    let best = -1;
+    let bestD = Infinity;
+    answerClusters.forEach((c, k) => {
+      const d = c.bottom - ic.transform[5];
+      if (d >= -MATCH_ROW_DY && d < bestD && d <= 40) {
+        best = k;
+        bestD = d;
+      }
+    });
+    if (best !== -1) {
+      iconsOf[best] += (ic.str.match(PRIVATE_G) ?? []).join("");
+      consumed.add(ic);
+    }
+  }
+
+  const order = (a: RawItem, b: RawItem) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4];
+  const synthetic: RawItem[] = promptClusters.map((pc, k) => {
+    pc.items.forEach((i) => consumed.add(i));
+    answerClusters[k].items.forEach((i) => consumed.add(i));
+    const prompt = cleanLine([...pc.items].sort(order).map(textOf).join(" "));
+    const answer = cleanLine([...answerClusters[k].items].sort(order).map(textOf).join(" "));
+    return {
+      str: `${MATCH_MARK}${iconsOf[k]} ${prompt}${MATCH_SEP}${answer}`,
+      transform: [1, 0, 0, 1, 44, pc.top],
+      width: 100,
+      height: 12,
+    };
+  });
+  return [...items.filter((i) => !consumed.has(i)), ...synthetic];
+}
+
+/**
+ * Procesa la página por bloques de pregunta ("Question N"), de modo que cada pregunta se
+ * interprete por separado: opciones a/b/c/d con letra, o filas de emparejar.
+ */
+export function itemsToLines(items: RawItem[], pageHeight: number): string[] {
+  const heads = items
+    .filter((i) => HEAD_ITEM_RE.test(i.str.trim()) && i.transform[4] < 60)
+    .sort((a, b) => b.transform[5] - a.transform[5]);
+  const bands: RawItem[][] = [[], ...heads.map(() => [] as RawItem[])];
+  const bounds = heads.map((h) => h.transform[5] + 20);
+  for (const it of items) {
+    let k = -1;
+    for (let j = 0; j < bounds.length; j++) if (it.transform[5] <= bounds[j]) k = j;
+    bands[k + 1].push(it);
+  }
+  const out: string[] = [];
+  bands.forEach((band, bi) => {
+    if (!band.length) return;
+    // La banda 0 es lo que queda sobre la primera pregunta (encabezados, resumen del intento)
+    const withRows = (bi > 0 ? extractMatchingRows(band, pageHeight) : null) ?? band;
+    out.push(...pageToLines(withRows, pageHeight));
+  });
+  return out;
 }
 
 /** Intercala las líneas de opciones entre el resto del texto según su posición vertical. */
