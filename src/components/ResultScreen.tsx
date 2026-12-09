@@ -5,7 +5,7 @@ import { IconCheck, IconDownload, IconRefresh, IconX } from "./Icons";
 import { btnPrimary, btnSecondary, card } from "./ui";
 import { downloadResultPdf } from "@/lib/pdfReport";
 import { formatDuration, modeLabel } from "@/lib/quiz";
-import { isMatching } from "@/lib/questions";
+import { correctSet, isMatching, isMultiple } from "@/lib/questions";
 import { LETTERS } from "@/lib/text";
 import type { QuizResult } from "@/lib/types";
 
@@ -93,7 +93,12 @@ export default function ResultScreen({ result, onRetryFailed, onNewQuiz, onRevie
             const first = r.attempts[0];
             const q = r.question;
             const matching = isMatching(q);
-            const wrongCount = matching ? r.attempts.filter((a) => a === 0).length : r.attempts.filter((a) => a !== q.correctIndex).length;
+            const multiple = isMultiple(q);
+            const wrongCount =
+              matching || multiple ? r.attempts.filter((a) => a === 0).length : r.attempts.filter((a) => a !== q.correctIndex).length;
+            const mineMulti = multiple ? ((r.firstAnswers ?? []).filter((v): v is number => v !== null) as number[]) : [];
+            const rightMulti = multiple ? correctSet(q) : [];
+            const listOpts = (idx: number[]) => idx.map((k) => `${LETTERS[k]}) ${q.options[k]}`).join("; ");
             return (
               <li
                 key={q.id}
@@ -132,6 +137,13 @@ export default function ResultScreen({ result, onRetryFailed, onNewQuiz, onRevie
                       );
                     })}
                   </ul>
+                ) : multiple ? (
+                  <>
+                    <p className={`mt-2 text-sm ${r.firstAnswers === undefined ? "text-slate-500" : r.firstTry ? "text-emerald-800" : "text-rose-800"}`}>
+                      Tu respuesta: {r.firstAnswers === undefined || mineMulti.length === 0 ? "Sin responder" : listOpts(mineMulti)}
+                    </p>
+                    <p className="text-sm text-emerald-800">Correctas: {listOpts(rightMulti)}</p>
+                  </>
                 ) : (
                   <>
                     <p className={`mt-2 text-sm ${first === undefined ? "text-slate-500" : r.firstTry ? "text-emerald-800" : "text-rose-800"}`}>

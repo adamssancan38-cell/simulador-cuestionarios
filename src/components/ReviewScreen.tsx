@@ -3,9 +3,9 @@
 import { useMemo, useState } from "react";
 import { IconAlert, IconArrowLeft, IconArrowRight, IconCheck, IconPlus, IconTrash, IconX } from "./Icons";
 import { btnPrimary, btnSecondary, card, input } from "./ui";
-import { isIncomplete, isMatching, needsReview } from "@/lib/questions";
+import { correctSet, isIncomplete, isMatching, isMultiple, needsReview } from "@/lib/questions";
 import { LETTERS } from "@/lib/text";
-import type { Question, SimulatorData } from "@/lib/types";
+import type { Question, QuestionKind, SimulatorData } from "@/lib/types";
 
 interface Props {
   data: SimulatorData;
@@ -47,8 +47,11 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
     update(q.id, { options: q.options.map((o, i) => (i === idx ? value : o)) });
   };
 
-  const setKind = (q: Question, kind: "single" | "matching") => {
-    if (isMatching(q) === (kind === "matching")) return;
+  const kindOf = (q: Question): QuestionKind => (isMatching(q) ? "matching" : isMultiple(q) ? "multiple" : "single");
+
+  const setKind = (q: Question, kind: QuestionKind) => {
+    const current = kindOf(q);
+    if (current === kind) return;
     if (kind === "matching") {
       const options = q.options.length >= 2 ? q.options : [...q.options, ...Array<string>(2 - q.options.length).fill("")];
       update(q.id, {
@@ -57,12 +60,42 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
         prompts: q.prompts ?? ["", "", ""],
         matches: q.matches ?? [null, null, null],
         correctIndex: null,
+        correctIndexes: undefined,
         review: false,
         reviewReason: undefined,
       });
+    } else if (kind === "multiple") {
+      const initial = current === "single" && q.correctIndex !== null ? [q.correctIndex] : [];
+      update(q.id, {
+        kind: "multiple",
+        prompts: undefined,
+        matches: undefined,
+        correctIndex: null,
+        correctIndexes: initial,
+        review: initial.length === 0 ? true : q.review,
+        reviewReason: undefined,
+      });
     } else {
-      update(q.id, { kind: "single", prompts: undefined, matches: undefined, correctIndex: null, review: true, reviewReason: undefined });
+      const set = correctSet(q);
+      const only = current === "multiple" && set.length === 1 ? set[0] : null;
+      update(q.id, {
+        kind: "single",
+        prompts: undefined,
+        matches: undefined,
+        correctIndexes: undefined,
+        correctIndex: only,
+        review: only === null ? true : q.review,
+        reviewReason: undefined,
+      });
     }
+  };
+
+  /** Varias respuestas: agrega o quita una opción del conjunto de correctas. */
+  const toggleCorrect = (q: Question, idx: number) => {
+    const set = new Set(correctSet(q));
+    if (set.has(idx)) set.delete(idx);
+    else set.add(idx);
+    update(q.id, { correctIndexes: [...set].sort((a, b) => a - b), review: false });
   };
 
   const setPrompt = (q: Question, r: number, value: string) =>
@@ -88,6 +121,12 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
     if (isMatching(q)) {
       const matches = (q.matches ?? []).map((m) => (m === null || m === idx ? null : m > idx ? m - 1 : m));
       update(q.id, { options, matches });
+      return;
+    }
+    if (isMultiple(q)) {
+      const set = correctSet(q);
+      const correctIndexes = set.filter((i) => i !== idx).map((i) => (i > idx ? i - 1 : i));
+      update(q.id, { options, correctIndexes, review: set.includes(idx) ? true : q.review });
       return;
     }
     let correctIndex = q.correctIndex;
@@ -192,6 +231,7 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
         {slice.map(({ q, n }) => {
           const flagged = needsReview(q);
           const matching = isMatching(q);
+          const multiple = isMultiple(q);
           return (
             <li
               key={q.id}
@@ -217,18 +257,25 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
                 <p className="flex items-start gap-2 rounded-lg bg-amber-50 p-2.5 text-sm font-medium text-amber-900">
                   <IconAlert className="mt-0.5 size-4 shrink-0" />
                   <span>
-                    {q.reviewReason ?? (matching ? "Elige la respuesta correcta de cada fila." : "Selecciona la respuesta correcta.")}
-                    {!matching && q.correctIndex === null && " Elige la respuesta correcta para continuar."}
+                    {q.reviewReason ??
+                      (matching
+                        ? "Elige la respuesta correcta de cada fila."
+                        : multiple
+                          ? "Marca todas las respuestas correctas."
+                          : "Selecciona la respuesta correcta.")}
+                    {!matching && !multiple && q.correctIndex === null && " Elige la respuesta correcta para continuar."}
+                    {multiple && correctSet(q).length === 0 && " Marca al menos una respuesta correcta para continuar."}
                   </span>
                 </p>
               )}
 
               <div className="space-y-1.5">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Tipo de pregunta</p>
-                <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-1" role="group" aria-label={`Tipo de la pregunta ${n}`}>
+                <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-200/70 p-1" role="group" aria-label={`Tipo de la pregunta ${n}`}>
                   {(
                     [
-                      ["single", "Opción múltiple"],
+                      ["single", "Una respuesta"],
+                      ["multiple", "Varias respuestas"],
                       ["matching", "Emparejar"],
                     ] as const
                   ).map(([k, label]) => (
@@ -236,9 +283,9 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
                       key={k}
                       type="button"
                       onClick={() => setKind(q, k)}
-                      aria-pressed={matching === (k === "matching")}
-                      className={`min-h-10 rounded-md px-2 text-sm font-semibold transition ${
-                        matching === (k === "matching") ? "bg-white text-blue-800 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                      aria-pressed={kindOf(q) === k}
+                      className={`min-h-10 rounded-md px-1.5 text-sm font-semibold leading-tight transition ${
+                        kindOf(q) === k ? "bg-white text-blue-800 shadow-sm" : "text-slate-600 hover:text-slate-900"
                       }`}
                     >
                       {label}
@@ -314,9 +361,14 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
                 </div>
               )}
 
+              {multiple && (
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Toca la letra de cada respuesta correcta (puede ser más de una)
+                </p>
+              )}
               <div className="space-y-2">
                 {q.options.map((opt, i) => {
-                  const isCorrect = !matching && q.correctIndex === i;
+                  const isCorrect = matching ? false : multiple ? correctSet(q).includes(i) : q.correctIndex === i;
                   return (
                     <div key={i} className="flex items-center gap-2">
                       {matching ? (
@@ -326,7 +378,7 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
                       ) : (
                         <button
                           type="button"
-                          onClick={() => update(q.id, { correctIndex: i, review: false })}
+                          onClick={() => (multiple ? toggleCorrect(q, i) : update(q.id, { correctIndex: i, review: false }))}
                           aria-label={`Marcar opción ${LETTERS[i]} como correcta`}
                           aria-pressed={isCorrect}
                           className={`flex size-10 shrink-0 items-center justify-center rounded-md border text-sm font-semibold transition ${
@@ -377,7 +429,7 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
                     Revisada
                   </span>
                 )}
-                {!matching && q.review && q.correctIndex !== null && (
+                {!matching && q.review && (multiple ? correctSet(q).length > 0 : q.correctIndex !== null) && (
                   <button
                     type="button"
                     onClick={() => update(q.id, { review: false })}

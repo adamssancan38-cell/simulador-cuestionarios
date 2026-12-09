@@ -64,6 +64,65 @@ function mergeMatching(list: ParsedBlock[]): Question {
   };
 }
 
+/**
+ * Pregunta de varias respuestas. Se combinan todos los intentos (las opciones se comparan por
+ * TEXTO porque Moodle las baraja):
+ *  - un intento con nota completa trae el conjunto exacto de respuestas correctas;
+ *  - sin intento completo se juntan las palomitas vistas y se pide confirmación, salvo que
+ *    todas las opciones ya estén clasificadas (con palomita o con X).
+ */
+function mergeMultiple(list: ParsedBlock[]): Question {
+  const base = list[0];
+  const baseKeys = base.options.map(normalizeKey);
+
+  const issues = new Set<string>();
+  const hasCleanBlock = list.some((b) => b.issues.length === 0);
+  if (!hasCleanBlock) list.forEach((b) => b.issues.forEach((i) => issues.add(i)));
+
+  const seen = new Set<string>();
+  const wrong = new Set<string>();
+  const fullSets: Set<string>[] = [];
+  for (const b of list) {
+    // Un bloque sin marca "varias respuestas" pero con una palomita es un intento parcial
+    const checkIdx = b.multi ? b.multi.checkIndexes : b.answerIndex !== null ? [b.answerIndex] : [];
+    const keys = checkIdx.filter((i) => b.options[i] !== undefined).map((i) => normalizeKey(b.options[i]));
+    keys.forEach((k) => seen.add(k));
+    if (b.multi?.full) fullSets.push(new Set(keys));
+    for (const w of b.wrongIndexes) if (b.options[w] !== undefined) wrong.add(normalizeKey(b.options[w]));
+  }
+
+  let right: Set<string> = seen;
+  if (fullSets.length > 0) {
+    right = fullSets[0];
+    const differs = fullSets.some((f) => f.size !== right.size || [...f].some((k) => !right.has(k)));
+    if (differs) issues.add("La misma pregunta tiene respuestas correctas distintas entre intentos.");
+    if ([...seen].some((k) => !right.has(k))) issues.add("Una opción con palomita no está en el intento con nota completa.");
+  } else if (!baseKeys.every((k) => seen.has(k) || wrong.has(k))) {
+    issues.add(
+      list.some((b) => b.multi?.partial)
+        ? "Moodle solo dio nota parcial con las respuestas marcadas: puede haber más de una correcta. Marca las que falten."
+        : "No se pudo confirmar que estén todas las respuestas correctas (ningún intento tuvo nota completa)."
+    );
+  }
+  if ([...right].some((k) => wrong.has(k))) issues.add("Una opción aparece como correcta y como incorrecta en distintos intentos.");
+
+  const correctIndexes = baseKeys.map((k, i) => (right.has(k) ? i : -1)).filter((i) => i >= 0);
+  if ([...right].some((k) => !baseKeys.includes(k))) issues.add("Una respuesta correcta no coincide con las opciones del primer intento.");
+  if (correctIndexes.length === 0) issues.add("No se pudo determinar ninguna respuesta correcta.");
+
+  const list2 = [...issues];
+  return {
+    id: newId(),
+    text: base.question,
+    options: [...base.options],
+    correctIndex: null,
+    kind: "multiple",
+    correctIndexes,
+    review: list2.length > 0,
+    reviewReason: list2.length ? list2.join(" ") : undefined,
+  };
+}
+
 export function mergeBlocks(blocks: ParsedBlock[]): ParseResult {
   const groups = new Map<string, ParsedBlock[]>();
   for (const b of blocks) {
@@ -80,6 +139,10 @@ export function mergeBlocks(blocks: ParsedBlock[]): ParseResult {
   for (const list of groups.values()) {
     if (list[0].matching) {
       questions.push(mergeMatching(list));
+      continue;
+    }
+    if (list.some((b) => b.multi)) {
+      questions.push(mergeMultiple(list));
       continue;
     }
     const base = list[0];

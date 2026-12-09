@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconArrowLeft, IconArrowRight, IconCheck, IconX } from "./Icons";
 import { btnPrimary, btnSecondary, btnSuccess, input } from "./ui";
 import { computeResult } from "@/lib/quiz";
-import { isMatching } from "@/lib/questions";
+import { correctSet, isMatching, isMultiple, sameSelection } from "@/lib/questions";
 import { LETTERS } from "@/lib/text";
 import type { Question, QuizMode, QuizResult } from "@/lib/types";
 
@@ -16,7 +16,7 @@ interface Props {
   onExit: () => void;
 }
 
-type Badge = "letter" | "ok" | "bad";
+type Badge = "letter" | "ok" | "bad" | "sel";
 interface OptStyle {
   cls: string;
   badgeCls: string;
@@ -31,6 +31,9 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
     list.map((q) => (isMatching(q) ? (q.prompts ?? []).map(() => null) : []))
   );
   const [matchChecks, setMatchChecks] = useState<(number | null)[][][]>(() => list.map(() => []));
+  // Varias respuestas: opciones marcadas ahora y registro de cada comprobación realizada.
+  const [multiPicks, setMultiPicks] = useState<number[][]>(() => list.map(() => []));
+  const [multiChecks, setMultiChecks] = useState<number[][][]>(() => list.map(() => []));
   const startRef = useRef<number>(0);
   useEffect(() => {
     startRef.current = Date.now();
@@ -46,15 +49,20 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
 
   const matchRight = (question: Question, snap: (number | null)[]) =>
     (question.matches ?? []).every((m, r) => m !== null && snap[r] === m);
-  const tries = (i: number) => (isMatching(list[i]) ? matchChecks[i].length : attempts[i].length);
+  const tries = (i: number) =>
+    isMatching(list[i]) ? matchChecks[i].length : isMultiple(list[i]) ? multiChecks[i].length : attempts[i].length;
   const isFirstTry = (i: number) =>
     isMatching(list[i])
       ? matchChecks[i].length > 0 && matchRight(list[i], matchChecks[i][0])
-      : attempts[i][0] !== undefined && attempts[i][0] === list[i].correctIndex;
+      : isMultiple(list[i])
+        ? multiChecks[i].length > 0 && sameSelection(list[i], multiChecks[i][0])
+        : attempts[i][0] !== undefined && attempts[i][0] === list[i].correctIndex;
   const solved = (i: number) =>
     isMatching(list[i])
       ? matchChecks[i].some((snap) => matchRight(list[i], snap))
-      : attempts[i].includes(list[i].correctIndex as number);
+      : isMultiple(list[i])
+        ? multiChecks[i].some((snap) => sameSelection(list[i], snap))
+        : attempts[i].includes(list[i].correctIndex as number);
   const resolved = (i: number) => (mode === "exam" ? tries(i) > 0 : solved(i));
 
   const hits = list.filter((_, i) => isFirstTry(i)).length;
@@ -66,6 +74,11 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
   const currentResolved = resolved(index);
 
   const matching = isMatching(q);
+  const multiple = isMultiple(q);
+  const rightSet = multiple ? correctSet(q) : [];
+  const myMultiPicks = multiPicks[index];
+  const myMultiChecks = multiChecks[index];
+  const lastMulti = myMultiChecks.length > 0 ? myMultiChecks[myMultiChecks.length - 1] : null;
   const locked = currentResolved || (mode === "exam" && tries(index) > 0);
   const myChecks = matchChecks[index];
   const lastCheck = myChecks.length > 0 ? myChecks[myChecks.length - 1] : null;
@@ -74,6 +87,21 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
   const pick = (opt: number) => {
     if (locked) return;
     setAttempts((prev) => prev.map((a, i) => (i === index ? [...a, opt] : a)));
+  };
+
+  const toggleMulti = (opt: number) => {
+    if (locked) return;
+    setMultiPicks((prev) =>
+      prev.map((a, i) =>
+        i === index ? (a.includes(opt) ? a.filter((v) => v !== opt) : [...a, opt].sort((x, y) => x - y)) : a
+      )
+    );
+  };
+
+  const checkMulti = () => {
+    if (locked || myMultiPicks.length === 0) return;
+    const snap = [...myMultiPicks];
+    setMultiChecks((prev) => prev.map((a, i) => (i === index ? [...a, snap] : a)));
   };
 
   const selectMatch = (row: number, value: number | null) => {
@@ -107,10 +135,12 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
       question,
       attempts: isMatching(question)
         ? matchChecks[i].map((snap) => (matchRight(question, snap) ? 1 : 0))
-        : attempts[i],
+        : isMultiple(question)
+          ? multiChecks[i].map((snap) => (sameSelection(question, snap) ? 1 : 0))
+          : attempts[i],
       solved: solved(i),
       firstTry: isFirstTry(i),
-      firstAnswers: isMatching(question) ? matchChecks[i][0] : undefined,
+      firstAnswers: isMatching(question) ? matchChecks[i][0] : isMultiple(question) ? multiChecks[i][0] : undefined,
     }));
     onFinish(computeResult(mode, results, (Date.now() - startRef.current) / 1000));
   };
@@ -136,9 +166,33 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
     return { cls: muted, badgeCls: "bg-slate-100 text-slate-400", badge: "letter" };
   };
 
+  /** Varias respuestas: estilo de cada opción según el modo y la última comprobación. */
+  const multiStyle = (i: number): OptStyle => {
+    const picked = myMultiPicks.includes(i);
+    const isCorrect = rightSet.includes(i);
+    const letter = "bg-slate-100 text-slate-700";
+    if (mode === "exam" && lastMulti) {
+      if (isCorrect && picked) return { cls: okCls, badgeCls: "bg-emerald-700 text-white", badge: "ok" };
+      if (isCorrect) return { cls: `${okCls} border-dashed`, badgeCls: "bg-emerald-700 text-white", badge: "ok" };
+      if (picked) return { cls: badCls, badgeCls: "bg-rose-700 text-white", badge: "bad" };
+      return { cls: muted, badgeCls: "bg-slate-100 text-slate-400", badge: "letter" };
+    }
+    // Práctica: solo se califica lo que sigue marcado igual que en la última comprobación
+    if (lastMulti && picked && lastMulti.includes(i)) {
+      return isCorrect
+        ? { cls: okCls, badgeCls: "bg-emerald-700 text-white", badge: "ok" }
+        : { cls: badCls, badgeCls: "bg-rose-700 text-white", badge: "bad" };
+    }
+    if (picked) return { cls: "border-blue-700 bg-blue-50 text-blue-950", badgeCls: "bg-blue-800 text-white", badge: "sel" };
+    return { cls: currentResolved ? muted : neutral, badgeCls: letter, badge: "letter" };
+  };
+
   const failedHere = matching
     ? myChecks.filter((snap) => !matchRight(q, snap)).length
-    : myAttempts.filter((a) => a !== q.correctIndex).length;
+    : multiple
+      ? myMultiChecks.filter((snap) => !sameSelection(q, snap)).length
+      : myAttempts.filter((a) => a !== q.correctIndex).length;
+  const lastAllRight = lastMulti !== null && lastMulti.every((v) => rightSet.includes(v));
   const hasTried = tries(index) > 0;
   const stat = (label: string, value: string | number, tone: string, testId: string) => (
     <div className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center">
@@ -221,7 +275,42 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
           </div>
         )}
 
-        {!matching && (
+        {multiple && (
+          <div className="space-y-2.5" role="group" aria-label="Opciones (puede haber más de una correcta)">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Selecciona todas las respuestas correctas</p>
+            {q.options.map((opt, i) => {
+              const s = multiStyle(i);
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => toggleMulti(i)}
+                  disabled={locked}
+                  aria-pressed={myMultiPicks.includes(i)}
+                  className={`flex min-h-14 w-full items-center gap-3 rounded-lg border p-3 text-left text-[15px] transition ${s.cls}`}
+                >
+                  <span className={`flex size-8 shrink-0 items-center justify-center rounded-md text-sm font-semibold ${s.badgeCls}`}>
+                    {s.badge === "ok" || s.badge === "sel" ? (
+                      <IconCheck className="size-4" />
+                    ) : s.badge === "bad" ? (
+                      <IconX className="size-4" />
+                    ) : (
+                      LETTERS[i]
+                    )}
+                  </span>
+                  <span className="min-w-0 flex-1 break-words">{opt}</span>
+                </button>
+              );
+            })}
+            {!locked && (
+              <button type="button" onClick={checkMulti} disabled={myMultiPicks.length === 0} className={`${btnPrimary} w-full`}>
+                Comprobar respuestas
+              </button>
+            )}
+          </div>
+        )}
+
+        {!matching && !multiple && (
         <div className="space-y-2.5" role="group" aria-label="Opciones">
           {q.options.map((opt, i) => {
             const s = optionStyle(i);
@@ -247,7 +336,13 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
         {mode === "practice" && hasTried && !currentResolved && (
           <p role="status" className="flex items-center gap-2 rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-800">
             <IconX className="size-4" />
-            {matching ? "Hay filas incorrectas. Corrígelas y vuelve a comprobar." : "Respuesta incorrecta. Inténtalo de nuevo."}
+            {matching
+              ? "Hay filas incorrectas. Corrígelas y vuelve a comprobar."
+              : multiple
+                ? lastAllRight
+                  ? "Lo que marcaste es correcto, pero faltan respuestas. Agrega las que falten y vuelve a comprobar."
+                  : "Hay respuestas incorrectas. Corrígelas y vuelve a comprobar."
+                : "Respuesta incorrecta. Inténtalo de nuevo."}
           </p>
         )}
         {mode === "practice" && currentResolved && (
@@ -270,7 +365,9 @@ export default function QuizScreen({ list, mode, notice, onFinish, onExit }: Pro
                 ? "Respuesta correcta"
                 : matching
                   ? "Respuesta incorrecta. Arriba se muestra la correcta de cada fila fallada."
-                  : `Respuesta incorrecta. La correcta era: ${LETTERS[q.correctIndex as number]}) ${q.options[q.correctIndex as number]}`}
+                  : multiple
+                    ? `Respuesta incorrecta. Las correctas eran: ${rightSet.map((k) => `${LETTERS[k]}) ${q.options[k]}`).join("; ")}`
+                    : `Respuesta incorrecta. La correcta era: ${LETTERS[q.correctIndex as number]}) ${q.options[q.correctIndex as number]}`}
             </span>
           </p>
         )}

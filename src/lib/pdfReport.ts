@@ -1,7 +1,7 @@
 "use client";
 
 import { APP_NAME, formatDuration, modeLabel } from "./quiz";
-import { isMatching } from "./questions";
+import { correctSet, isMatching, isMultiple } from "./questions";
 import { LETTERS } from "./text";
 import type { QuizResult } from "./types";
 
@@ -86,6 +86,7 @@ export async function downloadResultPdf(result: QuizResult): Promise<void> {
     const q = r.question;
     const matching = isMatching(q);
     const first = r.attempts[0];
+    const answered = isMultiple(q) || isMatching(q) ? r.firstAnswers !== undefined : first !== undefined;
     let userLines: string[];
     let corrLines: string[];
     let wrongAttempts: number;
@@ -104,6 +105,15 @@ export async function downloadResultPdf(result: QuizResult): Promise<void> {
           return doc.splitTextToSize(safe(`  ${p}: ${m === null || m === undefined ? "-" : q.options[m]}`), textW) as string[];
         })
       );
+      wrongAttempts = r.attempts.filter((a) => a === 0).length;
+    } else if (isMultiple(q)) {
+      const mine = (r.firstAnswers ?? []).filter((v): v is number => v !== null);
+      const fmt = (idx: number[]) => idx.map((k) => `${LETTERS[k]}) ${q.options[k]}`).join("; ");
+      userLines = doc.splitTextToSize(
+        safe(`Tu respuesta: ${r.firstAnswers === undefined || mine.length === 0 ? "Sin responder" : fmt(mine)}`),
+        textW
+      ) as string[];
+      corrLines = doc.splitTextToSize(safe(`Correctas: ${fmt(correctSet(q))}`), textW) as string[];
       wrongAttempts = r.attempts.filter((a) => a === 0).length;
     } else {
       const correctText = q.correctIndex !== null ? q.options[q.correctIndex] : "-";
@@ -134,7 +144,7 @@ export async function downloadResultPdf(result: QuizResult): Promise<void> {
     y += title.length * lineH;
 
     doc.setFont("helvetica", "normal");
-    if (first === undefined) doc.setTextColor(120);
+    if (!answered) doc.setTextColor(120);
     else if (ok) doc.setTextColor(22, 120, 60);
     else doc.setTextColor(200, 30, 30);
     doc.text(userLines, margin + 3, y);

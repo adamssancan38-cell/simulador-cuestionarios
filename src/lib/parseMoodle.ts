@@ -21,6 +21,8 @@ const OPTION_RE = /^([a-fA-F])\s*[.)]\s*(.*)$/;
 const STATUS_RE =
   /^(Correct|Incorrect|Partially correct|Not complete|Not yet answered|Answer saved|Requires grading|Correcta|Incorrecta|Parcialmente correcta|Sin contestar|Respuesta guardada)\s*(?=Mark\b|Puntúa|Flag|Remove|Marcar|Quitar|$)/i;
 const MARK_RE = /^(?:Mark|Puntúa|Puntos?)\s+([\d.,]+)\s+(?:out of|sobre)\s+([\d.,]+)\s*/i;
+/** Moodle indica "Select one or more:" en las preguntas de varias respuestas. */
+const MULTI_HINT_RE = /^(?:Select one or more(?: of the following)?:?|Seleccione una o m[aá]s(?: opciones)?:?|Seleccione una o varias:?)\s*/i;
 const OTHER_HEAD_RES = [
   /^(?:Flag question|Remove flag|Marcar pregunta|Quitar marca)\s*/i,
   /^Marked out of [\d.,]+\s*/i,
@@ -60,6 +62,8 @@ interface Raw {
   mark: number | null;
   maxMark: number | null;
   correctText: string;
+  /** El bloque dice "Select one or more": la pregunta admite varias respuestas. */
+  multiHint: boolean;
   matchRows: { prompt: string; answer: string; check: boolean; cross: boolean }[];
 }
 
@@ -87,6 +91,13 @@ function consumeHead(input: string, raw: Raw): string {
       raw.mark = num(m[1]);
       raw.maxMark = num(m[2]);
       line = line.slice(m[0].length);
+      changed = true;
+      continue;
+    }
+    const mh = MULTI_HINT_RE.exec(line);
+    if (mh) {
+      raw.multiHint = true;
+      line = line.slice(mh[0].length);
       changed = true;
       continue;
     }
@@ -261,6 +272,7 @@ function parseRawBlocks(text: string): Raw[] {
         mark: null,
         maxMark: null,
         correctText: "",
+        multiHint: false,
         matchRows: [],
       };
       blocks.push(cur);
@@ -308,6 +320,28 @@ export function parseMoodleBlocks(text: string): ParsedBlock[] {
     const checks = r.options.map((o, i) => (o.check ? i : -1)).filter((i) => i >= 0);
     const selected = r.options.map((o, i) => (o.selected ? i : -1)).filter((i) => i >= 0);
     const crosses = r.options.map((o, i) => (o.cross ? i : -1)).filter((i) => i >= 0);
+
+    // Varias respuestas: "Select one or more" o más de una palomita verde en el mismo intento.
+    // Aquí la X roja siempre marca una opción incorrecta y, si el intento tiene nota completa,
+    // sus palomitas son EXACTAMENTE el conjunto de respuestas correctas.
+    // Una nota parcial (p. ej. 0.50) con una palomita también indica varias respuestas: la
+    // respuesta marcada es correcta, pero faltan otras que ese intento no eligió.
+    const isPartial = r.status === "partial" || (mark !== null && r.maxMark !== null && mark > 0 && mark < r.maxMark - 1e-9);
+    if (r.multiHint || checks.length > 1 || (isPartial && checks.length >= 1)) {
+      const checkIndexes = checks.length ? checks : isCorrect && !isIncorrect ? selected : [];
+      return {
+        question,
+        options,
+        answerIndex: null,
+        wrongIndexes: crosses.filter((i) => !checkIndexes.includes(i)),
+        issues,
+        multi: {
+          checkIndexes,
+          full: isCorrect && !isIncorrect && !isPartial && checkIndexes.length > 0,
+          partial: isPartial,
+        },
+      };
+    }
 
     let answerIndex: number | null = null;
     // 1) Palomita verde

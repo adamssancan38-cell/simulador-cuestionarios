@@ -1,4 +1,4 @@
-export type QuestionKind = "single" | "matching";
+export type QuestionKind = "single" | "matching" | "multiple";
 
 export interface Question {
   id: string;
@@ -7,8 +7,10 @@ export interface Question {
   options: string[];
   /** Índice de la opción correcta; null si aún no se resolvió (solo opción múltiple). */
   correctIndex: number | null;
-  /** Tipo de pregunta. Si falta, es opción múltiple. */
+  /** Tipo de pregunta. Si falta, es opción múltiple (una sola respuesta). */
   kind?: QuestionKind;
+  /** Varias respuestas: índices de TODAS las opciones correctas (vacío o ausente = sin definir). */
+  correctIndexes?: number[];
   /** Emparejar: el texto de cada fila. */
   prompts?: string[];
   /** Emparejar: índice de la respuesta correcta de cada fila (null = sin definir). */
@@ -27,6 +29,8 @@ export interface ParsedBlock {
   wrongIndexes: number[];
   /** Problemas estructurales que siempre requieren revisión. */
   issues: string[];
+  /** Pregunta de varias respuestas: opciones con palomita, si el intento tuvo nota completa o solo parcial. */
+  multi?: { checkIndexes: number[]; full: boolean; partial: boolean };
   /** Pregunta de emparejar: filas con el texto elegido y si Moodle la marcó correcta. */
   matching?: { rows: { prompt: string; answer: string; state: "correct" | "wrong" | "unknown" }[] };
 }
