@@ -118,7 +118,7 @@ export default function UploadScreen({ onLoaded }: Props) {
         <p className="mt-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
           Por el momento solo soporta los formatos de la UNEMI. Para descargar los PDF, presiona{" "}
           <kbd className="rounded border border-blue-300 bg-white px-1.5 py-0.5 text-xs font-semibold">Ctrl + P</kbd>{" "}
-          en el simulador o test; ahí se genera el PDF del simulador o de los tests.
+          en el simulador o test; ahí se genera el PDF.
         </p>
       </div>
 
