@@ -104,6 +104,13 @@ export default function App() {
               <h1 className="text-base font-semibold leading-tight text-slate-900">{APP_NAME}</h1>
               <p className="text-xs text-slate-500">Procesamiento local en tu navegador</p>
             </div>
+            <span className="hidden h-8 w-px bg-slate-200 sm:block" aria-hidden="true" />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/unemi-logo.png"
+              alt="Universidad Estatal de Milagro (UNEMI)"
+              className="size-9 rounded-lg object-cover"
+            />
           </div>
           {sim && stage !== "quiz" && (
             <button type="button" onClick={reset} className={`${btnSecondary} min-h-10 px-3 text-sm`}>
@@ -185,6 +192,8 @@ export default function App() {
           onRetryFailed={retryFailed}
           onNewQuiz={() => setStage("setup")}
           onReview={() => setStage("review")}
+          shareQuestions={sim?.questions}
+          shareName={sim?.name}
         />
       )}
       </main>

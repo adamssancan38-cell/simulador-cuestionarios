@@ -5,6 +5,7 @@ import { IconFile, IconUpload } from "./Icons";
 import { btnPrimary, btnSecondary, card, input } from "./ui";
 import { parseQuestionText } from "@/lib/parseText";
 import { readPdfFile } from "@/lib/pdfReader";
+import { isSharedTxt, parseSharedTxt } from "@/lib/txtFormat";
 import { SAMPLE_TEXT } from "@/lib/sample";
 import type { SimulatorData } from "@/lib/types";
 
@@ -25,10 +26,13 @@ export default function UploadScreen({ onLoaded }: Props) {
   const addFiles = (list: FileList | File[] | null) => {
     if (!list) return;
     const pdfs = Array.from(list).filter(
-      (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
+      (f) =>
+        f.type === "application/pdf" ||
+        f.type === "text/plain" ||
+        /\.(pdf|txt)$/i.test(f.name)
     );
     if (!pdfs.length) {
-      setError("Selecciona un archivo PDF válido.");
+      setError("Selecciona un archivo PDF o TXT válido.");
       return;
     }
     setError(null);
@@ -36,6 +40,15 @@ export default function UploadScreen({ onLoaded }: Props) {
   };
 
   const finish = (name: string, raw: string, note?: string) => {
+    // TXT compartido por otra persona (ya corregido, con tipos de pregunta)
+    if (isSharedTxt(raw)) {
+      try {
+        onLoaded(parseSharedTxt(raw, name.replace(/\.txt$/i, "")));
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "No se pudo leer el TXT compartido.");
+      }
+      return;
+    }
     const result = parseQuestionText(raw);
     if (result.unique === 0) {
       setError(
@@ -55,6 +68,15 @@ export default function UploadScreen({ onLoaded }: Props) {
       const texts: string[] = [];
       let ocr = 0;
       for (const f of files) {
+        if (/\.txt$/i.test(f.name) || f.type === "text/plain") {
+          const raw = await f.text();
+          if (isSharedTxt(raw) && files.length > 1) {
+            setError("Un TXT compartido del simulador se carga solo, sin mezclarlo con otros archivos.");
+            return;
+          }
+          texts.push(raw);
+          continue;
+        }
         const r = await readPdfFile(f, (message, percent) => setProgress({ message, percent }));
         texts.push(r.text);
         ocr += r.ocrPages;
@@ -64,7 +86,7 @@ export default function UploadScreen({ onLoaded }: Props) {
       finish(files.map((f) => f.name).join(", "), texts.join("\n"), note);
     } catch (e) {
       console.error(e);
-      setError("No se pudo leer el PDF. Verifica que no esté dañado o protegido con contraseña.");
+      setError("No se pudo leer el archivo. Verifica que no esté dañado o protegido con contraseña.");
     } finally {
       setBusy(false);
       setProgress(null);
@@ -81,7 +103,7 @@ export default function UploadScreen({ onLoaded }: Props) {
   };
 
   const tabs = [
-    ["pdf", "Subir PDF"],
+    ["pdf", "Subir PDF o TXT"],
     ["text", "Pegar texto"],
   ] as const;
 
@@ -92,6 +114,11 @@ export default function UploadScreen({ onLoaded }: Props) {
         <p className="mt-1 text-sm text-slate-600">
           Se extraen únicamente las preguntas con sus opciones y la respuesta correcta. Los títulos, encabezados y
           explicaciones del documento se descartan.
+        </p>
+        <p className="mt-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+          Por el momento solo soporta los formatos de la UNEMI. Para descargar los PDF, presiona{" "}
+          <kbd className="rounded border border-blue-300 bg-white px-1.5 py-0.5 text-xs font-semibold">Ctrl + P</kbd>{" "}
+          en el simulador o test; ahí se genera el PDF del simulador o de los tests.
         </p>
       </div>
 
@@ -119,8 +146,8 @@ export default function UploadScreen({ onLoaded }: Props) {
       {tab === "pdf" ? (
         <section className={`${card} space-y-4`}>
           <p className="text-sm text-slate-600">
-            Sube la revisión de intentos de Moodle o un PDF con las preguntas. Puedes seleccionar varios archivos y las
-            preguntas repetidas se unifican automáticamente.
+            Sube la revisión de intentos de Moodle (PDF) o un TXT compartido por otra persona con el cuestionario ya
+            corregido. Puedes seleccionar varios PDF y las preguntas repetidas se unifican automáticamente.
           </p>
           <div
             role="button"
@@ -145,7 +172,7 @@ export default function UploadScreen({ onLoaded }: Props) {
           >
             {files.length ? <IconFile className="size-8 text-blue-800" /> : <IconUpload className="size-8 text-slate-400" />}
             <span className="font-medium text-slate-800">
-              {files.length ? files.map((f) => f.name).join(", ") : "Selecciona un PDF o arrástralo aquí"}
+              {files.length ? files.map((f) => f.name).join(", ") : "Selecciona un PDF o TXT, o arrástralo aquí"}
             </span>
             {files.length > 0 && (
               <span className="text-xs text-slate-500">
@@ -155,7 +182,7 @@ export default function UploadScreen({ onLoaded }: Props) {
             <input
               ref={inputRef}
               type="file"
-              accept="application/pdf,.pdf"
+              accept="application/pdf,.pdf,text/plain,.txt"
               multiple
               className="hidden"
               onChange={(e) => addFiles(e.target.files)}
@@ -175,7 +202,7 @@ export default function UploadScreen({ onLoaded }: Props) {
           )}
 
           <button type="button" onClick={processPdf} disabled={!files.length || busy} className={`${btnPrimary} w-full`}>
-            {busy ? "Procesando…" : "Leer PDF y detectar preguntas"}
+            {busy ? "Procesando…" : "Leer archivo y detectar preguntas"}
           </button>
         </section>
       ) : (

@@ -7,16 +7,20 @@ import { downloadResultPdf } from "@/lib/pdfReport";
 import { formatDuration, modeLabel } from "@/lib/quiz";
 import { correctSet, isMatching, isMultiple } from "@/lib/questions";
 import { LETTERS } from "@/lib/text";
-import type { QuizResult } from "@/lib/types";
+import { downloadTxt } from "@/lib/txtFormat";
+import type { Question, QuizResult } from "@/lib/types";
 
 interface Props {
   result: QuizResult;
   onRetryFailed: () => void;
   onNewQuiz: () => void;
   onReview: () => void;
+  /** Cuestionario completo (ya corregido) que se comparte en TXT. */
+  shareQuestions?: Question[];
+  shareName?: string;
 }
 
-export default function ResultScreen({ result, onRetryFailed, onNewQuiz, onReview }: Props) {
+export default function ResultScreen({ result, onRetryFailed, onNewQuiz, onReview, shareQuestions, shareName }: Props) {
   const [busy, setBusy] = useState(false);
   const [showDetail, setShowDetail] = useState(false);
   const failed = result.results.filter((r) => !r.firstTry);
@@ -65,6 +69,16 @@ export default function ResultScreen({ result, onRetryFailed, onNewQuiz, onRevie
           <IconDownload className="size-5" />
           {busy ? "Generando PDF…" : "Descargar PDF"}
         </button>
+        {shareQuestions && shareQuestions.length > 0 && (
+          <button
+            type="button"
+            onClick={() => downloadTxt(shareName || "Cuestionario", shareQuestions)}
+            className={`${btnSecondary} w-full`}
+          >
+            <IconDownload className="size-5" />
+            Compartir cuestionario (TXT)
+          </button>
+        )}
         <button type="button" onClick={onRetryFailed} disabled={failed.length === 0} className={`${btnSecondary} w-full`}>
           <IconRefresh className="size-5" />
           Repetir solo las falladas ({failed.length})
