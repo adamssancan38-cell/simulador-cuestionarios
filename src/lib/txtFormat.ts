@@ -1,5 +1,5 @@
 import type { Question, SimulatorData } from "./types";
-import { isMatching, isMultiple, correctSet, needsReview } from "./questions";
+import { isIncomplete, isMatching, isMultiple, correctSet, needsReview } from "./questions";
 import { LETTERS, newId, normalizeKey } from "./text";
 
 /**
@@ -30,6 +30,12 @@ import { LETTERS, newId, normalizeKey } from "./text";
  *   B) ...
  *
  * RESPUESTA: ?  (o una fila con "=> ?") significa "sin confirmar": al importar queda en revisión.
+ *
+ * Marca de corrección (opcional). Al mezclar un TXT con PDF, si la misma pregunta está en ambos,
+ * se queda la del PDF, SALVO que en el TXT esté marcada como corregida:
+ *   - por pregunta, una línea dentro del bloque:  CORREGIDA   (también: CORREGIDA: SI, PREGUNTA CORREGIDA,
+ *     RESPUESTA CORREGIDA, CORREGIDO)  — o al final del tipo:  [1] TIPO: UNICA CORREGIDA
+ *   - para todo el archivo, en el encabezado:  #CORREGIDO: SI   (o #CORREGIDAS: SI)
  */
 
 export const TXT_HEADER = "#SIMULADOR-TXT";
@@ -69,6 +75,7 @@ export function questionsToTxt(name: string, questions: Question[]): string {
       out.push(`[${n}] TIPO: UNICA`, flat(q.text), ...opts);
       out.push(`RESPUESTA: ${q.correctIndex === null ? "?" : LETTERS[q.correctIndex]}`);
     }
+    if (q.corrected && !needsReview(q)) out.push("CORREGIDA");
     if (needsReview(q) && q.reviewReason) out.push(`NOTA: ${flat(q.reviewReason)}`);
     out.push("");
   });
@@ -98,6 +105,9 @@ const BLOCK_RE = /^\[(\d+)\]\s*(?:TIPO|TYPE)\s*:\s*(.+)$/i;
 const OPTION_RE = /^([A-Ja-j])\s*[).]\s+(.*)$/;
 const ROW_RE = /^(\d+)\s*[.)]\s*(.*?)\s*(?:=>|→|->)\s*([A-Ja-j?])?\s*$/;
 const ANSWER_RE = /^(?:RESPUESTAS?|ANSWERS?)\s*:\s*(.*)$/i;
+/** Línea que marca la pregunta como corregida: CORREGIDA, PREGUNTA CORREGIDA, RESPUESTA CORREGIDA, CORREGIDA: SI… */
+const CORRECTED_RE = /^(?:(?:PREGUNTA|RESPUESTAS?)\s+)?CORREGID[AO]S?\s*(?::\s*(.*))?$/i;
+const isYes = (v: string | undefined) => !v || !/^(no|false|0|pendiente)\b/i.test(v.trim());
 
 type Kind = "single" | "multiple" | "matching";
 
@@ -110,17 +120,20 @@ function kindOf(raw: string): Kind {
 
 const letterIdx = (c: string) => c.toUpperCase().charCodeAt(0) - 65;
 
-function parseBlock(kind: Kind, lines: string[]): Question {
+function parseBlock(kind: Kind, lines: string[], correctedHead = false): Question {
   const issues: string[] = [];
   let text = "";
   const options: string[] = [];
   const rows: { prompt: string; ans: number | null }[] = [];
   let answerRaw: string | null = null;
   let note = "";
+  let corrected = correctedHead;
   let part: "text" | "rows" | "options" = "text";
 
   for (const l of lines) {
     if (!l) continue;
+    const cor = CORRECTED_RE.exec(l);
+    if (cor) { corrected = isYes(cor[1]); continue; }
     if (/^NOTA\s*:/i.test(l)) { note = l.replace(/^NOTA\s*:\s*/i, ""); continue; }
     const ans = ANSWER_RE.exec(l);
     if (ans) { answerRaw = ans[1].trim(); continue; }
@@ -153,8 +166,13 @@ function parseBlock(kind: Kind, lines: string[]): Question {
   const base = { id: newId(), text, options: options.map(flat) };
   const fin = (q: Omit<Question, "review" | "reviewReason">, extra: string[]): Question => {
     const all = [...issues, ...extra];
-    if (note && !all.length) all.push(note);
-    return { ...q, review: all.length > 0, reviewReason: all.length ? all.join(" ") : undefined };
+    if (note && !all.length && !corrected) all.push(note);
+    return {
+      ...q,
+      corrected: corrected && all.length === 0 ? true : undefined,
+      review: all.length > 0,
+      reviewReason: all.length ? all.join(" ") : undefined,
+    };
   };
 
   if (kind === "matching") {
@@ -192,10 +210,12 @@ export function parseSharedTxt(text: string, fallbackName = "Cuestionario compar
   let name = fallbackName;
   const questions: Question[] = [];
   let kind: Kind | null = null;
+  let kindCorrected = false;
+  let allCorrected = false;
   let buf: string[] = [];
 
   const flush = () => {
-    if (kind) questions.push(parseBlock(kind, buf));
+    if (kind) questions.push(parseBlock(kind, buf, kindCorrected || allCorrected));
     buf = [];
   };
 
@@ -204,16 +224,20 @@ export function parseSharedTxt(text: string, fallbackName = "Cuestionario compar
     if (head) {
       flush();
       kind = kindOf(head[2]);
+      kindCorrected = /corregid/i.test(head[2]);
       continue;
     }
     if (!kind) {
       const m = /^#\s*(?:NOMBRE|NAME)\s*:\s*(.+)$/i.exec(l);
       if (m) name = m[1].trim();
+      const c = /^#\s*CORREGID[AO]S?\s*:\s*(.*)$/i.exec(l);
+      if (c) allCorrected = isYes(c[1]);
       continue;
     }
     buf.push(l);
   }
   flush();
+  // "allCorrected" se lee antes del primer bloque, así que ya quedó aplicado en cada flush.
 
   if (!questions.length) throw new Error("El TXT no contiene preguntas con el formato del simulador.");
   const toReview = questions.filter(needsReview).length;
@@ -223,4 +247,138 @@ export function parseSharedTxt(text: string, fallbackName = "Cuestionario compar
     summary: { blocks: questions.length, unique: questions.length, toReview, duplicates: 0 },
     note: "Cuestionario cargado desde un TXT compartido.",
   };
+}
+
+
+/* --------------------- Mezclar TXT compartido con PDF --------------------- */
+
+const simple = (s: string) => normalizeKey(s).replace(/[^a-z0-9]+/g, " ").trim();
+
+/** Clave para decidir si dos preguntas son la misma (ignora mayúsculas, tildes, signos y espacios). */
+function sameQuestionKey(q: Question): string {
+  const base = simple(q.text);
+  if (isMatching(q)) return `match|${base}|${(q.prompts ?? []).map(simple).sort().join("|")}`;
+  return base;
+}
+
+/** Una pregunta cuenta como "corregida" solo si su autor la marcó Y quedó con respuesta confirmada. */
+const isCorrected = (q: Question) => !!q.corrected && !needsReview(q);
+
+const kindName = (q: Question): Kind => (isMatching(q) ? "matching" : isMultiple(q) ? "multiple" : "single");
+
+/** Índice de la opción de `target` cuyo texto coincide con `text`, o -1. */
+const findOption = (target: Question, text: string | undefined): number =>
+  text === undefined ? -1 : target.options.findIndex((o) => simple(o) === simple(text));
+
+type Applied =
+  | { status: "fixed"; question: Question }
+  | { status: "confirmed" }
+  | { status: "unmatched"; question: Question };
+
+/**
+ * Aplica la respuesta de una pregunta CORREGIDA del TXT (`s`) sobre la pregunta ya existente (`e`,
+ * normalmente la del PDF). Se conservan el enunciado y las opciones de `e`; la respuesta correcta se
+ * busca por TEXTO de la opción (el orden de las opciones puede ser distinto).
+ */
+function applyCorrection(e: Question, s: Question): Applied {
+  const done = (patch: Partial<Question>): Question => {
+    const next: Question = { ...e, ...patch, corrected: true };
+    const review = isIncomplete(next) ? e.review : false;
+    return { ...next, review, reviewReason: review ? e.reviewReason : undefined };
+  };
+  const fail = (): Applied => ({
+    status: "unmatched",
+    question: {
+      ...e,
+      review: true,
+      reviewReason:
+        "El TXT corregido indica una respuesta que no coincide con las opciones del PDF. Se conservó la del PDF: revísala.",
+    },
+  });
+
+  // Distinto tipo (p. ej. el autor la cambió a varias respuestas): se usa la versión corregida completa
+  if (kindName(e) !== kindName(s)) return { status: "fixed", question: s };
+
+  if (isMatching(e)) {
+    const rows = e.prompts ?? [];
+    const sRows = (s.prompts ?? []).map(simple);
+    const matches: (number | null)[] = [];
+    for (const p of rows) {
+      const j = sRows.indexOf(simple(p));
+      const idx = j === -1 ? -1 : findOption(e, s.options[s.matches?.[j] ?? -1]);
+      if (idx === -1) return fail();
+      matches.push(idx);
+    }
+    const same = !needsReview(e) && (e.matches ?? []).every((m, k) => m === matches[k]);
+    return same ? { status: "confirmed" } : { status: "fixed", question: done({ matches }) };
+  }
+
+  if (isMultiple(e)) {
+    const idxs = correctSet(s).map((k) => findOption(e, s.options[k]));
+    if (!idxs.length || idxs.some((k) => k === -1)) return fail();
+    const sorted = [...new Set(idxs)].sort((a, b) => a - b);
+    const same = !needsReview(e) && correctSet(e).join() === sorted.join();
+    return same ? { status: "confirmed" } : { status: "fixed", question: done({ correctIndexes: sorted }) };
+  }
+
+  const idx = s.correctIndex === null ? -1 : findOption(e, s.options[s.correctIndex]);
+  if (idx === -1) return fail();
+  const same = !needsReview(e) && e.correctIndex === idx;
+  return same ? { status: "confirmed" } : { status: "fixed", question: done({ correctIndex: idx }) };
+}
+
+export interface SharedMergeResult {
+  questions: Question[];
+  /** Preguntas del TXT que no estaban en el PDF y se agregaron. */
+  added: number;
+  /** Preguntas del PDF cuya respuesta se corrigió (o completó) con la del TXT corregido. */
+  fixed: number;
+  /** Preguntas corregidas del TXT cuya respuesta coincide con la del PDF (no cambia nada). */
+  confirmed: number;
+  /** Preguntas del TXT descartadas por repetirse sin estar marcadas como corregidas. */
+  discarded: number;
+  /** Corregidas cuya respuesta no se encontró entre las opciones del PDF: quedaron en revisión. */
+  unmatched: number;
+}
+
+/**
+ * Une las preguntas leídas de PDF/texto (`base`, las originales) con las de uno o varios TXT
+ * compartidos. Para una pregunta repetida (mismo enunciado):
+ *  - se conserva SIEMPRE la del PDF (enunciado y opciones originales);
+ *  - si la del TXT no está marcada como CORREGIDA, se descarta;
+ *  - si está marcada como CORREGIDA (y con respuesta), su respuesta correcta se aplica sobre la pregunta
+ *    del PDF, buscándola por el texto de la opción. Si el PDF ya tenía esa misma respuesta no cambia nada.
+ * Las preguntas que solo existen en el TXT se agregan al final tal cual.
+ */
+export function mergeWithShared(base: Question[], shared: Question[]): SharedMergeResult {
+  const questions = [...base];
+  const index = new Map<string, number>();
+  questions.forEach((q, i) => {
+    const k = sameQuestionKey(q);
+    if (k && !index.has(k)) index.set(k, i);
+  });
+
+  const out: SharedMergeResult = { questions, added: 0, fixed: 0, confirmed: 0, discarded: 0, unmatched: 0 };
+  for (const s of shared) {
+    const k = sameQuestionKey(s);
+    const at = k ? index.get(k) : undefined;
+    if (at === undefined) {
+      questions.push(s);
+      if (k) index.set(k, questions.length - 1);
+      out.added++;
+      continue;
+    }
+    if (!isCorrected(s) || isCorrected(questions[at])) {
+      out.discarded++;
+      continue;
+    }
+    const r = applyCorrection(questions[at], s);
+    if (r.status === "confirmed") out.confirmed++;
+    else {
+      questions[at] = r.question;
+      if (r.status === "fixed") out.fixed++;
+      else out.unmatched++;
+    }
+  }
+  return out;
 }

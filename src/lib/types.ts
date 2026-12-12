@@ -15,6 +15,8 @@ export interface Question {
   prompts?: string[];
   /** Emparejar: índice de la respuesta correcta de cada fila (null = sin definir). */
   matches?: (number | null)[];
+  /** true si viene de un TXT compartido donde su autor la marcó como CORREGIDA (gana sobre el PDF). */
+  corrected?: boolean;
   /** true si necesita revisión manual. */
   review: boolean;
   reviewReason?: string;
