@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { IconAlert, IconArrowLeft, IconArrowRight, IconCheck, IconPlus, IconTrash, IconX } from "./Icons";
 import { btnPrimary, btnSecondary, card, input } from "./ui";
 import { correctSet, isIncomplete, isMatching, isMultiple, needsReview } from "@/lib/questions";
-import { LETTERS } from "@/lib/text";
+import { LETTERS, normalizeKey } from "@/lib/text";
 import type { Question, QuestionKind, SimulatorData } from "@/lib/types";
 
 interface Props {
@@ -12,6 +12,23 @@ interface Props {
   onChange: (questions: Question[]) => void;
   onContinue: () => void;
   onBack: () => void;
+}
+
+/** Firma de la respuesta por TEXTO de las opciones (no cambia si solo se reordenan o se quitan otras opciones). */
+function answerSig(q: Question): string {
+  const opt = (i: number | null | undefined) => (i === null || i === undefined ? "?" : normalizeKey(q.options[i] ?? ""));
+  if (isMatching(q)) return (q.prompts ?? []).map((p, i) => `${normalizeKey(p)}=${opt(q.matches?.[i])}`).join("|");
+  if (isMultiple(q)) return correctSet(q).map(opt).sort().join("|");
+  return opt(q.correctIndex);
+}
+
+/**
+ * Marca como CORREGIDA (para el TXT que se comparte) toda pregunta que el usuario resolvió desde
+ * "Por revisar" o cuya respuesta correcta cambió.
+ */
+function withCorrection(prev: Question, next: Question): Question {
+  if (next.corrected || needsReview(next)) return next;
+  return needsReview(prev) || answerSig(prev) !== answerSig(next) ? { ...next, corrected: true } : next;
 }
 
 const PAGE_SIZE = 20;
@@ -41,7 +58,7 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
   const emptyFields = questions.some(isIncomplete);
 
   const update = (id: string, patch: Partial<Question>) =>
-    onChange(questions.map((q) => (q.id === id ? { ...q, ...patch } : q)));
+    onChange(questions.map((q) => (q.id === id ? withCorrection(q, { ...q, ...patch }) : q)));
 
   const setOption = (q: Question, idx: number, value: string) => {
     update(q.id, { options: q.options.map((o, i) => (i === idx ? value : o)) });
@@ -141,7 +158,9 @@ export default function ReviewScreen({ data, onChange, onContinue, onBack }: Pro
   };
 
   const markAllReviewed = () =>
-    onChange(questions.map((q) => (needsReview({ ...q, review: false }) ? q : { ...q, review: false })));
+    onChange(
+      questions.map((q) => withCorrection(q, needsReview({ ...q, review: false }) ? q : { ...q, review: false }))
+    );
 
   const openReview = () => {
     setFilter("review");

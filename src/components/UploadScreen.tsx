@@ -5,9 +5,10 @@ import { IconFile, IconUpload } from "./Icons";
 import { btnPrimary, btnSecondary, card, input } from "./ui";
 import { parseQuestionText } from "@/lib/parseText";
 import { readPdfFile } from "@/lib/pdfReader";
-import { isSharedTxt, parseSharedTxt } from "@/lib/txtFormat";
+import { isSharedTxt, mergeWithShared, parseSharedTxt } from "@/lib/txtFormat";
 import { SAMPLE_TEXT } from "@/lib/sample";
-import type { SimulatorData } from "@/lib/types";
+import { needsReview } from "@/lib/questions";
+import type { Question, SimulatorData } from "@/lib/types";
 
 interface Props {
   onLoaded: (data: SimulatorData) => void;
@@ -66,24 +67,68 @@ export default function UploadScreen({ onLoaded }: Props) {
     setError(null);
     try {
       const texts: string[] = [];
+      const shared: { name: string; raw: string }[] = [];
       let ocr = 0;
       for (const f of files) {
         if (/\.txt$/i.test(f.name) || f.type === "text/plain") {
           const raw = await f.text();
-          if (isSharedTxt(raw) && files.length > 1) {
-            setError("Un TXT compartido del simulador se carga solo, sin mezclarlo con otros archivos.");
-            return;
-          }
-          texts.push(raw);
+          // TXT del simulador (ya corregido): se mezcla aparte; el resto de TXT se lee como texto normal
+          if (isSharedTxt(raw)) shared.push({ name: f.name, raw });
+          else texts.push(raw);
           continue;
         }
         const r = await readPdfFile(f, (message, percent) => setProgress({ message, percent }));
         texts.push(r.text);
         ocr += r.ocrPages;
       }
-      const note =
+      const ocrNote =
         ocr > 0 ? `Se usó OCR en ${ocr} página(s) sin texto. Revisa con cuidado las respuestas detectadas.` : undefined;
-      finish(files.map((f) => f.name).join(", "), texts.join("\n"), note);
+      const names = files.map((f) => f.name).join(", ");
+
+      if (!shared.length) {
+        finish(names, texts.join("\n"), ocrNote);
+        return;
+      }
+
+      // Un solo TXT compartido y nada más: se carga tal cual
+      if (shared.length === 1 && !texts.length) {
+        finish(files[0].name, shared[0].raw, ocrNote);
+        return;
+      }
+
+      // PDF / texto + TXT compartido(s): se unifican
+      const sharedQs: Question[] = [];
+      for (const s of shared) {
+        try {
+          sharedQs.push(...parseSharedTxt(s.raw, s.name.replace(/\.txt$/i, "")).questions);
+        } catch (e) {
+          setError(`${s.name}: ${e instanceof Error ? e.message : "no se pudo leer el TXT compartido."}`);
+          return;
+        }
+      }
+      const base = texts.length ? parseQuestionText(texts.join("\n")) : null;
+      const merged = mergeWithShared(base?.questions ?? [], sharedQs);
+      const blocks = (base?.blocks ?? 0) + sharedQs.length;
+      const parts: string[] = [];
+      if (texts.length && base && base.unique === 0) parts.push("No se detectaron preguntas en el PDF o texto.");
+      const bits = [`${merged.added} nueva(s)`];
+      if (merged.fixed) bits.push(`${merged.fixed} corregida(s) con la respuesta del TXT`);
+      if (merged.confirmed) bits.push(`${merged.confirmed} ya coincidían con el PDF`);
+      if (merged.discarded) bits.push(`${merged.discarded} repetida(s) descartada(s), se conservó la del PDF`);
+      if (merged.unmatched) bits.push(`${merged.unmatched} sin poder aplicar (quedaron en revisión)`);
+      parts.push(`TXT compartido: ${bits.join(", ")}.`);
+      if (ocrNote) parts.push(ocrNote);
+      onLoaded({
+        name: names,
+        questions: merged.questions,
+        summary: {
+          blocks,
+          unique: merged.questions.length,
+          toReview: merged.questions.filter(needsReview).length,
+          duplicates: blocks - merged.questions.length,
+        },
+        note: parts.join(" "),
+      });
     } catch (e) {
       console.error(e);
       setError("No se pudo leer el archivo. Verifica que no esté dañado o protegido con contraseña.");
@@ -146,8 +191,9 @@ export default function UploadScreen({ onLoaded }: Props) {
       {tab === "pdf" ? (
         <section className={`${card} space-y-4`}>
           <p className="text-sm text-slate-600">
-            Sube la revisión de intentos de Moodle (PDF) o un TXT compartido por otra persona con el cuestionario ya
-            corregido. Puedes seleccionar varios PDF y las preguntas repetidas se unifican automáticamente.
+            Sube la revisión de intentos de Moodle (PDF) y/o un TXT compartido por otra persona con el cuestionario ya
+            corregido. Puedes mezclarlos: las preguntas repetidas se unifican y, si hay diferencias, gana la del PDF,
+            salvo que en el TXT esté marcada como <b>CORREGIDA</b>.
           </p>
           <div
             role="button"
