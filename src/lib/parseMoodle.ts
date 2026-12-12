@@ -13,14 +13,14 @@ import {
 } from "./text";
 
 const Q_START_RE =
-  /^(?:Question|Pregunta)\s+(\d+)\b\s*(?=$|Flag|Remove|Marcar|Quitar|Correct|Incorrect|Partially|Not |Answer|Mark|Puntúa|Parcial|Sin )(.*)$/i;
+  /^(?:Question|Pregunta)\s+(\d+)\b\s*(?=$|Flag|Remove|Marcar|Quitar|Correct|Incorrect|Partially|Not |Answer|Mark|Puntúa|Se punt|Parcial|Sin |Finalizado|Finished)(.*)$/i;
 
 const OPTION_RE = /^([a-fA-F])\s*[.)]\s*(.*)$/;
 
 /** Fichas del encabezado de cada pregunta (se consumen desde el inicio de la línea). */
 const STATUS_RE =
-  /^(Correct|Incorrect|Partially correct|Not complete|Not yet answered|Answer saved|Requires grading|Correcta|Incorrecta|Parcialmente correcta|Sin contestar|Respuesta guardada)\s*(?=Mark\b|Puntúa|Flag|Remove|Marcar|Quitar|$)/i;
-const MARK_RE = /^(?:Mark|Puntúa|Puntos?)\s+([\d.,]+)\s+(?:out of|sobre)\s+([\d.,]+)\s*/i;
+  /^(Correct|Incorrect|Partially correct|Not complete|Not yet answered|Answer saved|Requires grading|Correcta|Incorrecta|Parcialmente correcta|Sin contestar|Respuesta guardada|Finalizado|Finished)\s*(?=Mark\b|Puntúa|Se\s+punt|Flag|Remove|Marcar|Quitar|$)/i;
+const MARK_RE = /^(?:Se\s+)?(?:Mark|Puntúa|Puntos?)\s+([\d.,]+)\s+(?:out of|sobre)\s+([\d.,]+)\s*/i;
 /** Moodle indica "Select one or more:" en las preguntas de varias respuestas. */
 const MULTI_HINT_RE = /^(?:Select one or more(?: of the following)?:?|Seleccione una o m[aá]s(?: opciones)?:?|Seleccione una o varias:?)\s*/i;
 const OTHER_HEAD_RES = [

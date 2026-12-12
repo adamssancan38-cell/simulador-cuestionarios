@@ -77,7 +77,7 @@ function groupIntoLines(items: RawItem[], pageHeight: number): string[] {
  * mezclar esas piezas con el enunciado ni con la explicación, las opciones se
  * reconstruyen por posición y se emiten como una sola línea marcada como completa.
  */
-function pageToLines(items: RawItem[], pageHeight: number): string[] {
+function pageToLines(items: RawItem[], pageHeight: number, selected?: Set<RawItem>): string[] {
   const labels = items
     .filter((i) => LABEL_RE.test(i.str.trim()) && i.transform[4] >= LABEL_X_MIN && i.transform[4] <= LABEL_X_MAX)
     .sort((a, b) => b.transform[5] - a.transform[5]);
@@ -120,7 +120,7 @@ function pageToLines(items: RawItem[], pageHeight: number): string[] {
     const textParts = parts
       .filter((p) => p.str.replace(PRIVATE_G, "").trim())
       .sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4]);
-    const icons = parts.map((p) => (p.str.match(PRIVATE_G) ?? []).join("")).join("");
+    const icons = parts.map((p) => (p.str.match(PRIVATE_G) ?? []).join("")).join("") + (selected?.has(l) ? SELECTED_MARK : "");
     const body = cleanLine(textParts.map((p) => p.str.replace(PRIVATE_G, "")).join(" "));
     return `${COMPLETE_MARK}${icons} ${l.str.trim()} ${body}`.replace(/\s+/g, " ").trim();
   });
@@ -135,7 +135,7 @@ const MATCH_ROW_DY = 4;
 const MATCH_CLUSTER_GAP = 20;
 const HEAD_ITEM_RE = /^(?:Question|Pregunta)(?:\s+\d+)?$/i;
 const HEADER_TOKEN_RE =
-  /^(?:Question|Pregunta)\b|^Flag question|^Remove flag|^Marcar pregunta|^Quitar marca|^Mark\b|^Puntúa|^Marked out of|^(?:Correct|Incorrect|Partially|Not |Answer saved|Requires grading|Correcta|Incorrecta|Parcialmente|Sin contestar)/i;
+  /^(?:Question|Pregunta)\b|^Flag question|^Remove flag|^Marcar pregunta|^Quitar marca|^Mark\b|^Puntúa|^Se puntúa|^Finalizado|^Marked out of|^(?:Correct|Incorrect|Partially|Not |Answer saved|Requires grading|Correcta|Incorrecta|Parcialmente|Sin contestar)/i;
 const MATCH_STOP_RE =
   /^(?:The correct answers?\b|La respuesta correcta|Your answer|Tu respuesta|Finish review|Finalizar revisi|Feedback|Retroalimentaci)/i;
 
@@ -244,7 +244,7 @@ function extractMatchingRows(items: RawItem[], pageHeight: number): RawItem[] | 
  * Procesa la página por bloques de pregunta ("Question N"), de modo que cada pregunta se
  * interprete por separado: opciones a/b/c/d con letra, o filas de emparejar.
  */
-export function itemsToLines(items: RawItem[], pageHeight: number): string[] {
+export function itemsToLines(items: RawItem[], pageHeight: number, selected?: Set<RawItem>): string[] {
   const heads = items
     .filter((i) => HEAD_ITEM_RE.test(i.str.trim()) && i.transform[4] < 60)
     .sort((a, b) => b.transform[5] - a.transform[5]);
@@ -260,7 +260,7 @@ export function itemsToLines(items: RawItem[], pageHeight: number): string[] {
     if (!band.length) return;
     // La banda 0 es lo que queda sobre la primera pregunta (encabezados, resumen del intento)
     const withRows = (bi > 0 ? extractMatchingRows(band, pageHeight) : null) ?? band;
-    out.push(...pageToLines(withRows, pageHeight));
+    out.push(...pageToLines(withRows, pageHeight, selected));
   });
   return out;
 }
@@ -303,6 +303,75 @@ function mergeByPosition(rest: RawItem[], pageHeight: number, labels: RawItem[],
   labels.forEach((l, i) => entries.push({ y: l.transform[5], text: optionLines[i] }));
   entries.sort((a, b) => b.y - a.y);
   return entries.map((e) => e.text);
+}
+
+/* ------------------- Opción marcada (círculo dibujado) ------------------- */
+
+/** Letras de opción (a., b., c., d.) de una página. */
+export function optionLabelsOf(items: RawItem[]): RawItem[] {
+  return items.filter((i) => LABEL_RE.test(i.str.trim()) && i.transform[4] >= LABEL_X_MIN && i.transform[4] <= LABEL_X_MAX);
+}
+
+/** El círculo de cada opción está unos 22 pt a la izquierda de su letra; el marcado tiene el centro relleno. */
+const RADIO_DX = [21.5, 22.5, 23.5];
+const RADIO_DY = [-1.5, 0, 1.5];
+const RADIO_MAX_LUM = 228;
+
+/**
+ * En las revisiones de Moodle sin íconos de texto, la opción que eligió el estudiante es un
+ * círculo con el centro relleno (un dibujo, no texto). Se mira el centro del círculo de cada
+ * letra en la página ya dibujada: si todos los puntos de muestra son oscuros, está marcado.
+ */
+export function detectSelectedLabels(
+  ctx: Pick<CanvasRenderingContext2D, "getImageData" | "canvas">,
+  labels: RawItem[],
+  scale: number,
+  pageHeight: number
+): Set<RawItem> {
+  const selected = new Set<RawItem>();
+  const W = ctx.canvas.width;
+  const H = ctx.canvas.height;
+  for (const l of labels) {
+    const cy = l.transform[5] + Math.max(l.height || 10, 8) * 0.3;
+    let brightest = 0;
+    let ok = true;
+    for (const dx of RADIO_DX) {
+      for (const dy of RADIO_DY) {
+        const px = Math.round((l.transform[4] - dx) * scale);
+        const py = Math.round((pageHeight - (cy + dy)) * scale);
+        if (px < 0 || py < 0 || px >= W || py >= H) {
+          ok = false;
+          continue;
+        }
+        const d = ctx.getImageData(px, py, 1, 1).data;
+        brightest = Math.max(brightest, 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2]);
+      }
+    }
+    if (ok && brightest < RADIO_MAX_LUM) selected.add(l);
+  }
+  return selected;
+}
+
+async function selectedLabelsOf(
+  page: import("pdfjs-dist").PDFPageProxy,
+  labels: RawItem[],
+  pageHeight: number
+): Promise<Set<RawItem>> {
+  try {
+    const scale = 2;
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return new Set();
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvas, viewport }).promise;
+    return detectSelectedLabels(ctx, labels, scale, pageHeight);
+  } catch {
+    return new Set();
+  }
 }
 
 /* ---------------------------- OCR de respaldo ---------------------------- */
@@ -423,13 +492,14 @@ export async function readPdfFile(file: File, onProgress?: ProgressFn): Promise<
       const viewport = page.getViewport({ scale: 1 });
       const content = await page.getTextContent();
       const items = content.items.filter((i) => "str" in i) as unknown as RawItem[];
-      const lines = itemsToLines(items, viewport.height);
       // Una página con capa de texto (aunque solo tenga encabezado y pie, como la
       // última hoja de cada intento) no necesita OCR. Solo se usa OCR si no hay texto.
       const rawChars = items.reduce((n, i) => n + i.str.replace(/\s/g, "").length, 0);
 
       if (rawChars >= 20) {
-        allLines.push(...lines);
+        const labels = optionLabelsOf(items);
+        const selected = labels.length ? await selectedLabelsOf(page, labels, viewport.height) : undefined;
+        allLines.push(...itemsToLines(items, viewport.height, selected));
       } else {
         // Sin capa de texto: OCR de respaldo
         ocrPages++;
